@@ -1,0 +1,23 @@
+{
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "name": "gal_character_year"
+  },
+  "bangumi": {
+    "user_agent": "your-id/gal-year/0.1.0 (https://example.com/gal-year)"
+  },
+  "matching": {
+    "enable_online_fallback": true,
+    "confirm_threshold": 0.90,
+    "minimum_gap": 0.08,
+    "tavily_threshold": 0.70,
+    "trusted_domains": [
+      "vndb.org",
+      "bangumi.tv",
+      "bgm.tv",
+      "store.steampowered.com",
+      "dlsite.com"
+    ]
+  }
+}

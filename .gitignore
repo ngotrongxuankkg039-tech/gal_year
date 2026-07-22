@@ -1,0 +1,11 @@
+/build*/
+/.cache/
+/data/
+/outputs/
+/*.xlsx
+/*.zip
+/*.7z
+/.env
+/config.json
+*.log
+

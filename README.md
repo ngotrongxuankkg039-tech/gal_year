@@ -1,0 +1,81 @@
+# gal-year
+
+`gal-year` 是一个以 C++20 为核心的萌战提名角色年份统计命令行程序。它直接读取问卷导出的 XLSX，优先使用 MySQL 中的 VNDB 与 Bangumi 游戏数据完成角色—作品消歧，并将确认结果、年度统计与人工复核表写入新的 XLSX。
+
+## 功能
+
+- 自动选择名称包含“收集结果”的工作表；识别“真爱角色提名”“提名角色2…7”“提交者”列。
+- 保留源文件指纹、原始坐标、原文与规范化文本。
+- 依次使用人工例外、全局别名、本地精确关系、可信搜索证据。
+- 始终采用角色在游戏/视觉小说中的最早可信登场年份；提交文本中的作品只用于识别与消歧。
+- 同一提交者重复提名同一规范角色只计一次，并保留异常记录。
+- 输出 `年度统计`、`标准化明细`、`待确认`、`重复与异常`、`数据说明` 五张表。
+- 复核表回读后自动保存决定并重新生成 `-final.xlsx`。
+
+## 构建（Windows / MSVC）
+
+要求：CMake 3.24+、Visual Studio C++ 工具链、MySQL 8、MySQL Connector/C++ 9.x。首次配置会用 CMake FetchContent 拉取 OpenXLSX、libxlsxwriter、libcurl、nlohmann/json、utf8proc 和 Catch2。
+
+在 “x64 Native Tools Command Prompt for VS 2026” 中执行：
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 4
+ctest --test-dir build --output-on-failure
+```
+
+也可以使用 Visual Studio 多配置生成器；此时构建与测试命令需增加 `--config Release` / `-C Release`。
+
+如果 Connector/C++ 安装目录不同：
+
+```powershell
+cmake -S . -B build -DMYSQL_CONCPP_ROOT="D:/path/to/mysql-connector-c++"
+```
+
+## 配置与密钥
+
+复制 `config.example.json` 为 `config.json` 可配置主机、端口、库名和匹配阈值。密码和 API Token 只从环境变量读取：
+
+```powershell
+$env:MYSQL_USER="root"
+$env:MYSQL_PASSWORD="your-password"
+$env:MYSQL_DATABASE="gal_character_year"
+$env:TAVILY_API_KEY="optional"
+```
+
+支持的变量还有 `MYSQL_HOST`、`MYSQL_PORT`、`BANGUMI_ACCESS_TOKEN`、`GAL_YEAR_DATA_DIR`。程序不会把密钥写进仓库或结果工作簿。
+
+## 使用
+
+```powershell
+build/Release/gal-year.exe db init
+build/Release/gal-year.exe sync bangumi
+build/Release/gal-year.exe sync vndb --resume
+build/Release/gal-year.exe analyze --input "C:/path/收集结果.xlsx" --output "C:/path/分析结果.xlsx"
+build/Release/gal-year.exe review import --file "C:/path/人工复核后的分析结果.xlsx"
+```
+
+验收导入或无网络环境可在 `analyze` 后加 `--offline`，此时未命中本地库的条目直接进入 `待确认`，不会调用 VNDB/Tavily。
+
+`sync vndb --max-pages N` 可用于测试分页与断点；它不会激活不完整 generation，之后使用 `--resume` 继续。`sync bangumi --max-lines N` 仅用于受限验证，也不会切换活动 generation。
+
+### 人工复核
+
+在 `待确认` 表黄色列填写：
+
+- `decision`: `accept`、`manual` 或 `ignore`
+- `selected_candidate_id`
+- `confirmed_character`、`confirmed_work`、`confirmed_year`
+- `evidence_url`
+- `save_scope`: `global_alias` 或 `row_only`
+
+执行 `review import` 后，程序保存审核日志与别名/行级例外，并从工作簿内嵌的原始明细重新匹配，默认生成 `<原文件名>-final.xlsx`。全局别名发生目标冲突时不会覆盖旧映射，而会自动降级为当前工作簿的行级例外。
+
+## 数据源规则
+
+- Bangumi Archive 仅导入 `type=4` 游戏；包含 NSFW/R18 条目。
+- VNDB 使用 Kana API 同步 VN、角色、别名、关系及特定 release 日期。
+- VNDB 关系带特定 release 时优先用该 release 年份，否则回退到 VN 初始发行年份。
+- Tavily 只保留配置中的可信域名及分数不低于阈值的结果；单一网页不会自动确认。只有两个独立可信域名对完整角色—作品—年份三元组给出一致证据时，才可达到自动确认阈值。
+
+Bangumi Archive 每周更新，完整压缩包较大；同步时会校验 `latest.json` 提供的 SHA-256。全量同步写入新 generation，只有完整成功才切换活动版本。

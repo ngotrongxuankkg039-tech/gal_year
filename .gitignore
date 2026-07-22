@@ -1,4 +1,6 @@
 /build*/
+/.vs/
+/out/
 /.cache/
 /data/
 /outputs/
@@ -7,5 +9,5 @@
 /*.7z
 /.env
 /config.json
+/CMakeSettings.json
 *.log
-

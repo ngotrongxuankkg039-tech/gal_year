@@ -10,6 +10,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -90,10 +91,23 @@ bool Database::available() const {
 
 void Database::connect(bool withoutSchema) {
 #ifdef GAL_YEAR_HAS_MYSQL
-  impl_->driver = sql::mysql::get_mysql_driver_instance();
-  const auto url = "tcp://" + impl_->config.host + ":" + std::to_string(impl_->config.port);
-  impl_->connection.reset(impl_->driver->connect(url, impl_->config.user, impl_->config.password));
-  if (!withoutSchema) impl_->connection->setSchema(impl_->config.name);
+  try {
+    impl_->driver = sql::mysql::get_mysql_driver_instance();
+    sql::ConnectOptionsMap options;
+    options[OPT_HOSTNAME] = impl_->config.host;
+    options[OPT_PORT] = static_cast<int>(impl_->config.port);
+    options[OPT_USERNAME] = impl_->config.user;
+    options[OPT_PASSWORD] = impl_->config.password;
+    if (!impl_->config.pluginDirectory.empty()) {
+      options[OPT_PLUGIN_DIR] = impl_->config.pluginDirectory;
+    }
+    if (!withoutSchema) options[OPT_SCHEMA] = impl_->config.name;
+    impl_->connection.reset(impl_->driver->connect(options));
+  } catch (const std::bad_alloc&) {
+    throw std::runtime_error(
+        "MySQL Connector/C++ 连接失败（内部 bad_alloc）。请确认使用 Release 构建，且 Connector "
+        "认证插件目录有效；也可通过 MYSQL_PLUGIN_DIR 显式指定 lib64/plugin 目录");
+  }
 #else
   (void)withoutSchema;
   throw std::runtime_error("当前构建未启用 MySQL Connector/C++");

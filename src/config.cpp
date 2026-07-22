@@ -56,6 +56,12 @@ AppConfig loadConfig(const std::filesystem::path& path) {
   if (const auto value = env("MYSQL_DATABASE"); !value.empty()) config.database.name = value;
   config.database.user = env("MYSQL_USER");
   config.database.password = env("MYSQL_PASSWORD");
+  config.database.pluginDirectory = env("MYSQL_PLUGIN_DIR");
+#ifdef GAL_YEAR_DEFAULT_MYSQL_PLUGIN_DIR
+  if (config.database.pluginDirectory.empty()) {
+    config.database.pluginDirectory = GAL_YEAR_DEFAULT_MYSQL_PLUGIN_DIR;
+  }
+#endif
   config.bangumiToken = env("BANGUMI_ACCESS_TOKEN");
   config.tavilyApiKey = env("TAVILY_API_KEY");
   if (const auto value = env("GAL_YEAR_DATA_DIR"); !value.empty()) config.dataDirectory = value;

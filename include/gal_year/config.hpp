@@ -12,6 +12,7 @@ struct DatabaseConfig {
   std::string name{"gal_character_year"};
   std::string user;
   std::string password;
+  std::string pluginDirectory;
 };
 
 struct MatchingConfig {

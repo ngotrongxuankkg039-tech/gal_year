@@ -55,7 +55,9 @@ std::unique_ptr<gal_year::Database> connectedDatabase(const gal_year::AppConfig&
   }
   auto database = std::make_unique<gal_year::Database>(config.database);
   try {
+    std::cout << "正在连接 MySQL " << config.database.host << ':' << config.database.port << "...\n";
     database->connect();
+    std::cout << "MySQL 连接成功\n";
   } catch (const std::exception& error) {
     if (required) throw;
     std::cerr << "警告：MySQL 不可用，将跳过本地数据库匹配: " << error.what() << "\n";
@@ -112,11 +114,13 @@ int main(int argc, char** argv) {
       auto database = connectedDatabase(config, true);
       gal_year::SyncService sync(*database, config);
       if (args[1] == "vndb") {
+        std::cout << "开始同步 VNDB\n";
         sync.syncVndb(flag(args, "--resume"), integerOption(args, "--max-pages"));
       } else if (args[1] == "bangumi") {
         const auto archiveValue = option(args, "--archive");
         const auto archive = archiveValue ? std::optional<std::filesystem::path>(*archiveValue)
                                           : std::nullopt;
+        std::cout << "开始同步 Bangumi Archive\n";
         sync.syncBangumi(archive, integerOption(args, "--max-lines"));
       } else if (args[1] == "all") {
         sync.syncVndb(flag(args, "--resume"));

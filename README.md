@@ -43,16 +43,16 @@ $env:MYSQL_DATABASE="gal_character_year"
 $env:TAVILY_API_KEY="optional"
 ```
 
-支持的变量还有 `MYSQL_HOST`、`MYSQL_PORT`、`BANGUMI_ACCESS_TOKEN`、`GAL_YEAR_DATA_DIR`。程序不会把密钥写进仓库或结果工作簿。
+支持的变量还有 `MYSQL_HOST`、`MYSQL_PORT`、`BANGUMI_ACCESS_TOKEN`、`GAL_YEAR_DATA_DIR`。CMake 会自动写入 MySQL Connector/C++ 的认证插件目录；如果移动了 Connector 安装位置，可用 `MYSQL_PLUGIN_DIR` 指向其 `lib64/plugin` 目录。Windows Schannel 无法建立 TLS 时，程序会自动尝试 `C:/msys64/ucrt64/bin/curl.exe`；也可用 `GAL_YEAR_CURL` 指定其他使用 OpenSSL 的 curl。程序不会把密钥写进仓库或结果工作簿。
 
 ## 使用
 
 ```powershell
-build/Release/gal-year.exe db init
-build/Release/gal-year.exe sync bangumi
-build/Release/gal-year.exe sync vndb --resume
-build/Release/gal-year.exe analyze --input "C:/path/收集结果.xlsx" --output "C:/path/分析结果.xlsx"
-build/Release/gal-year.exe review import --file "C:/path/人工复核后的分析结果.xlsx"
+build-ninja/gal-year.exe db init
+build-ninja/gal-year.exe sync bangumi
+build-ninja/gal-year.exe sync vndb --resume
+build-ninja/gal-year.exe analyze --input "C:/path/收集结果.xlsx" --output "C:/path/分析结果.xlsx"
+build-ninja/gal-year.exe review import --file "C:/path/人工复核后的分析结果.xlsx"
 ```
 
 验收导入或无网络环境可在 `analyze` 后加 `--offline`，此时未命中本地库的条目直接进入 `待确认`，不会调用 VNDB/Tavily。

@@ -210,6 +210,7 @@ void SyncService::syncBangumi(const std::optional<std::filesystem::path>& archiv
     archivePath = *archive;
     version = archivePath.filename().string();
   } else {
+    std::cout << "正在获取 Bangumi Archive 版本信息...\n";
     const auto latest = nlohmann::json::parse(
         http.get("https://raw.githubusercontent.com/bangumi/Archive/master/aux/latest.json").body);
     const auto url = latest.value("browser_download_url", "");
@@ -218,7 +219,13 @@ void SyncService::syncBangumi(const std::optional<std::filesystem::path>& archiv
     expectedDigest = latest.value("digest", "");
     if (expectedDigest.starts_with("sha256:")) expectedDigest.erase(0, 7);
     archivePath = config_.dataDirectory / latest.value("name", "bangumi-latest.zip");
-    if (!std::filesystem::exists(archivePath)) http.download(url, archivePath.string());
+    if (!std::filesystem::exists(archivePath)) {
+      std::cout << "正在下载 Bangumi Archive（文件较大，请耐心等待）: " << archivePath << "\n";
+      http.download(url, archivePath.string());
+    } else {
+      std::cout << "复用已下载的 Archive: " << archivePath << "\n";
+    }
+    std::cout << "正在校验 Archive SHA-256...\n";
     if (!expectedDigest.empty() && sha256File(archivePath) != expectedDigest) {
       throw std::runtime_error("Bangumi Archive SHA-256 校验失败");
     }
@@ -231,7 +238,10 @@ void SyncService::syncBangumi(const std::optional<std::filesystem::path>& archiv
   if (std::filesystem::is_regular_file(archivePath)) {
     const auto digest = sha256File(archivePath).substr(0, 16);
     root = config_.dataDirectory / ("bangumi-" + digest);
-    if (!std::filesystem::exists(root)) root = extractArchive(archivePath, root);
+    if (!std::filesystem::exists(root)) {
+      std::cout << "正在解压 Bangumi Archive...\n";
+      root = extractArchive(archivePath, root);
+    }
   }
   const auto subjectFile = findDataFile(root, {"subject.jsonlines", "subjects.jsonlines"});
   const auto relationFile = findDataFile(root, {"subject-characters.jsonlines", "subject_characters.jsonlines"});

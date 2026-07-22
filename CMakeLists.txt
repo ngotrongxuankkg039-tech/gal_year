@@ -154,6 +154,11 @@ target_link_libraries(gal_year_core PUBLIC
   CURL::libcurl)
 if(GAL_YEAR_ENABLE_MYSQL)
   target_link_libraries(gal_year_core PUBLIC ${GAL_YEAR_MYSQL_TARGET})
+  if(DEFINED mysql-concpp_PLUGIN_DIR)
+    file(TO_CMAKE_PATH "${mysql-concpp_PLUGIN_DIR}" GAL_YEAR_MYSQL_PLUGIN_DIR)
+    target_compile_definitions(gal_year_core PUBLIC
+      GAL_YEAR_DEFAULT_MYSQL_PLUGIN_DIR="${GAL_YEAR_MYSQL_PLUGIN_DIR}")
+  endif()
 endif()
 
 if(MSVC)

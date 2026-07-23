@@ -23,6 +23,8 @@ class Database {
   bool available() const;
   void connect(bool withoutSchema = false);
   void initialize(const std::filesystem::path& migrationsDirectory);
+  void exportSnapshot(const std::filesystem::path& output) const;
+  void importSnapshot(const std::filesystem::path& input);
 
   std::optional<Candidate> rowOverride(const Nomination& nomination);
   std::vector<Candidate> globalAliasCandidates(const std::string& normalizedRaw);

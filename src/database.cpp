@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <new>
 #include <regex>
@@ -161,6 +162,83 @@ void Database::initialize(const std::filesystem::path& migrationsDirectory) {
   }
 #else
   (void)migrationsDirectory;
+  throw std::runtime_error("当前构建未启用 MySQL Connector/C++");
+#endif
+}
+
+void Database::exportSnapshot(const std::filesystem::path& output) const {
+#ifdef GAL_YEAR_HAS_MYSQL
+  requireConnection(impl_->connection.get());
+  const std::vector<std::string> tables = {
+      "sync_state", "source_works", "source_work_aliases", "source_characters",
+      "source_character_aliases", "source_character_works", "global_alias_overrides",
+      "supplemental_entries"};
+  std::ofstream stream(output, std::ios::binary);
+  if (!stream) throw std::runtime_error("无法创建快照文件: " + output.string());
+  stream << "-- gal-year database snapshot v1\n"
+         << "-- database=" << impl_->config.name << "\n"
+         << "-- generated_at=" << std::chrono::system_clock::to_time_t(
+                std::chrono::system_clock::now()) << "\n"
+         << "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n";
+  auto quote = [](const std::string& value) {
+    std::string result;
+    result.reserve(value.size() + 2);
+    result.push_back('\'');
+    for (const char ch : value) {
+      if (ch == '\\' || ch == '\'') result.push_back('\\');
+      result.push_back(ch);
+    }
+    result.push_back('\'');
+    return result;
+  };
+  for (const auto& table : tables) {
+    stream << "TRUNCATE TABLE `" << table << "`;\n";
+    std::unique_ptr<sql::Statement> statement(impl_->connection->createStatement());
+    std::unique_ptr<sql::ResultSet> rows(statement->executeQuery("SELECT * FROM `" + table + "`"));
+    sql::ResultSetMetaData* metadata = rows->getMetaData();
+    const auto count = metadata->getColumnCount();
+    while (rows->next()) {
+      stream << "INSERT INTO `" << table << "` VALUES (";
+      for (unsigned i = 1; i <= count; ++i) {
+        if (i > 1) stream << ',';
+        if (rows->isNull(i)) stream << "NULL";
+        else stream << quote(rows->getString(i).asStdString());
+      }
+      stream << ");\n";
+    }
+  }
+  stream << "SET FOREIGN_KEY_CHECKS=1;\n";
+  if (!stream) throw std::runtime_error("写入快照失败: " + output.string());
+#else
+  (void)output;
+  throw std::runtime_error("当前构建未启用 MySQL Connector/C++");
+#endif
+}
+
+void Database::importSnapshot(const std::filesystem::path& input) {
+#ifdef GAL_YEAR_HAS_MYSQL
+  requireConnection(impl_->connection.get());
+  std::ifstream stream(input, std::ios::binary);
+  if (!stream) throw std::runtime_error("无法打开快照文件: " + input.string());
+  std::ostringstream buffer;
+  buffer << stream.rdbuf();
+  const auto script = buffer.str();
+  if (script.find("-- gal-year database snapshot v1") == std::string::npos) {
+    throw std::runtime_error("快照格式不受支持或缺少版本标记");
+  }
+  std::unique_ptr<sql::Statement> statement(impl_->connection->createStatement());
+  impl_->connection->setAutoCommit(false);
+  try {
+    for (const auto& sql : splitStatements(script)) statement->execute(sql);
+    impl_->connection->commit();
+    impl_->connection->setAutoCommit(true);
+  } catch (...) {
+    impl_->connection->rollback();
+    impl_->connection->setAutoCommit(true);
+    throw;
+  }
+#else
+  (void)input;
   throw std::runtime_error("当前构建未启用 MySQL Connector/C++");
 #endif
 }

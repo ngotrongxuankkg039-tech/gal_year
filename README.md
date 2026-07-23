@@ -50,6 +50,13 @@ $env:TAVILY_API_KEY="optional"
 ```powershell
 build-ninja/gal-year.exe db init
 build-ninja/gal-year.exe sync bangumi
+
+# 导出基础数据快照（分发给其他使用者，无需再次下载 Bangumi/VNDB）
+build-ninja/gal-year.exe db export --output bangumi-vndb-snapshot.sql
+
+# 接收方初始化 MySQL 后导入快照；之后直接 analyze，缺失条目才在线补充
+build-ninja/gal-year.exe db init
+build-ninja/gal-year.exe db import --input bangumi-vndb-snapshot.sql
 build-ninja/gal-year.exe sync vndb --resume
 build-ninja/gal-year.exe analyze --input "C:/path/收集结果.xlsx" --output "C:/path/分析结果.xlsx"
 build-ninja/gal-year.exe review import --file "C:/path/人工复核后的分析结果.xlsx"

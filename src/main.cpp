@@ -40,6 +40,8 @@ void usage() {
       << "gal-year " GAL_YEAR_VERSION "\n\n"
       << "命令:\n"
       << "  gal-year db init [--config config.json]\n"
+      << "  gal-year db export --output snapshot.sql [--config config.json]\n"
+      << "  gal-year db import --input snapshot.sql [--config config.json]\n"
       << "  gal-year sync vndb [--resume] [--max-pages N]\n"
       << "  gal-year sync bangumi [--archive path] [--max-lines N]\n"
       << "  gal-year sync all [--resume]\n"
@@ -107,6 +109,23 @@ int main(int argc, char** argv) {
       gal_year::Database database(config.database);
       database.initialize(GAL_YEAR_MIGRATIONS_DIR);
       std::cout << "数据库 " << config.database.name << " 初始化完成\n";
+      return 0;
+    }
+
+    if (args.size() >= 2 && args[0] == "db" &&
+        (args[1] == "export" || args[1] == "import")) {
+      if (!config.databaseConfigured()) throw std::runtime_error("请设置 MYSQL_USER 和 MYSQL_PASSWORD");
+      const auto path = args[1] == "export" ? option(args, "--output") : option(args, "--input");
+      if (!path) throw std::runtime_error("db " + args[1] + " 需要指定文件路径");
+      gal_year::Database database(config.database);
+      database.connect();
+      if (args[1] == "export") {
+        database.exportSnapshot(*path);
+        std::cout << "数据库快照已导出: " << *path << "\n";
+      } else {
+        database.importSnapshot(*path);
+        std::cout << "数据库快照已导入: " << *path << "\n";
+      }
       return 0;
     }
 

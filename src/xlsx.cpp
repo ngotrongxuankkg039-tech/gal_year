@@ -197,6 +197,11 @@ std::string candidatesText(const Resolution& resolution) {
     else output << "年份未知";
     output << " | " << candidate.source << " | " << std::fixed << std::setprecision(2)
            << candidate.score;
+    if (candidate.evidenceGrade != EvidenceGrade::None) {
+      output << " | evidence=" << toString(candidate.evidenceGrade);
+    }
+    if (!candidate.reason.empty()) output << " | " << candidate.reason;
+    if (!candidate.evidenceUrl.empty()) output << " | " << candidate.evidenceUrl;
   }
   return output.str();
 }
@@ -360,7 +365,8 @@ void exportAnalysis(const AnalysisResult& result, const std::filesystem::path& o
 
   const std::vector<std::string> detailHeaders{
       "工作表", "原始行", "原始列", "提交者", "提名位次", "真爱提名", "原文", "规范化文本",
-      "状态", "确认角色", "作品", "最早登场年份", "来源", "匹配分数", "证据", "去重标记", "工作簿指纹"};
+      "状态", "确认角色", "作品", "最早登场年份", "来源", "匹配分数", "证据", "去重标记", "工作簿指纹",
+      "确认依据", "证据等级"};
   writeHeader(details, 0, detailHeaders, formats.header);
   lxw_row_t detailRow = 1;
   for (const auto& item : result.resolutions) {
@@ -381,6 +387,9 @@ void exportAnalysis(const AnalysisResult& result, const std::filesystem::path& o
       worksheet_write_string(details, detailRow, 12, item.selected->source.c_str(), formats.text);
       worksheet_write_number(details, detailRow, 13, item.selected->score, formats.percent);
       worksheet_write_string(details, detailRow, 14, item.selected->evidenceUrl.c_str(), formats.wrapped);
+      worksheet_write_string(details, detailRow, 17, item.selected->reason.c_str(), formats.wrapped);
+      worksheet_write_string(details, detailRow, 18,
+                             std::string(toString(item.selected->evidenceGrade)).c_str(), formats.text);
     }
     worksheet_write_string(details, detailRow, 15, item.duplicateWithinSubmitter ? "同提交者重复，不计入统计" : "", formats.warning);
     worksheet_write_string(details, detailRow, 16, result.workbookFingerprint.c_str(), formats.text);
@@ -393,6 +402,8 @@ void exportAnalysis(const AnalysisResult& result, const std::filesystem::path& o
   worksheet_set_column(details, 8, 13, 18, nullptr);
   worksheet_set_column(details, 14, 15, 38, nullptr);
   worksheet_set_column(details, 16, 16, 18, nullptr);
+  worksheet_set_column(details, 17, 17, 42, nullptr);
+  worksheet_set_column(details, 18, 18, 20, nullptr);
 
   const std::vector<std::string> reviewHeaders{
       "workbook_fingerprint", "sheet_name", "row", "column", "submitter", "raw_text", "status",
@@ -477,6 +488,8 @@ void exportAnalysis(const AnalysisResult& result, const std::filesystem::path& o
       {"统计年份", "角色最早可信游戏/视觉小说登场年份", "VNDB + Bangumi Archive(type=4)", "输入作品只用于识别和消歧"},
       {"重复规则", "同提交者同一规范角色只计一次", "系统规则", "任一重复项为真爱列时，真爱计数为 1"},
       {"纳入状态", "仅 confirmed", "系统规则", "ambiguous、unresolved、年份未知进入待确认"},
+      {"网页广搜", "Tavily basic，最多 6 组查询、每组 20 条结果", "后置证据过滤", "不预设 include_domains；低分和非可信域名结果会被拒绝"},
+      {"网页自动确认", "官方/结构化单源，或两个独立可信域名一致", "角色 + 作品 + 年份", "单网页、年份冲突或三元组不完整进入待确认"},
       {"内容范围", "包含 R18 游戏条目", "同步规则", "动画、书籍和音乐不参与年份统计"},
       {"复核流程", "填写待确认黄色列后执行 review import", "人工复核", "全局别名冲突时降级为行级例外"},
   }};

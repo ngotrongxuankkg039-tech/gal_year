@@ -20,6 +20,10 @@ struct MatchingConfig {
   double confirmThreshold{0.90};
   double minimumGap{0.08};
   double tavilyThreshold{0.70};
+  unsigned webMaxResults{20};
+  unsigned webMaxQueries{6};
+  std::vector<std::string> authoritativeDomains{
+      "store.steampowered.com", "dlsite.com"};
   std::vector<std::string> trustedDomains{
       "vndb.org", "bangumi.tv", "bgm.tv", "store.steampowered.com", "dlsite.com"};
 };

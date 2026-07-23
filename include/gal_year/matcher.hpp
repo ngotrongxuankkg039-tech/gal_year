@@ -19,12 +19,21 @@ class Matcher {
   Database* database_{};
   const AppConfig& config_;
   std::optional<HttpClient> http_;
+  bool tavilyDisabled_{};
+  bool missingTavilyWarned_{};
 
   std::vector<Candidate> localCandidates(const Nomination& nomination);
   std::vector<Candidate> onlineCandidates(const Nomination& nomination);
-  std::vector<Candidate> tavilyEvidence(const Nomination& nomination);
+  std::vector<Candidate> tavilyEvidence(const Nomination& nomination,
+                                        const std::vector<Candidate>& localCandidates);
   Resolution choose(const Nomination& nomination, std::vector<Candidate> candidates);
 };
+
+std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
+                                           const std::vector<Candidate>& localCandidates,
+                                           const std::vector<WebSearchResult>& searchResults,
+                                           const MatchingConfig& config,
+                                           std::vector<WebEvidence>* audit = nullptr);
 
 AnalysisResult finalizeAnalysis(std::vector<Resolution> resolutions,
                                 std::string fingerprint, std::string sheetName,

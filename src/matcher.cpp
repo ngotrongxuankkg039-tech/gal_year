@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iostream>
 #include <map>
 #include <regex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace gal_year {
 namespace {
@@ -35,13 +37,47 @@ bool trustedDomain(const std::string& domain, const MatchingConfig& config) {
                      });
 }
 
-std::optional<int> extractYear(const std::string& text) {
-  static const std::regex yearPattern(R"((?:^|[^0-9])((?:19|20)[0-9]{2})(?:[^0-9]|$))");
-  std::smatch match;
-  if (!std::regex_search(text, match, yearPattern)) return std::nullopt;
-  const int year = std::stoi(match[1].str());
-  if (year < 1980 || year > 2100) return std::nullopt;
-  return year;
+bool listedDomain(const std::string& domain, const std::vector<std::string>& values) {
+  return std::any_of(values.begin(), values.end(), [&](const std::string& allowed) {
+    return domain == allowed ||
+           (domain.size() > allowed.size() && domain.ends_with("." + allowed));
+  });
+}
+
+enum class DomainTrust { Untrusted, Trusted, Authoritative };
+
+DomainTrust domainTrust(const std::string& domain, const MatchingConfig& config) {
+  if (listedDomain(domain, config.authoritativeDomains)) return DomainTrust::Authoritative;
+  return trustedDomain(domain, config) ? DomainTrust::Trusted : DomainTrust::Untrusted;
+}
+
+std::optional<int> extractReleaseYear(const std::string& text) {
+  static const std::vector<std::regex> patterns{
+      std::regex(R"((?:release(?:d| date)?|launch(?:ed)?|发售|发行|発売|配信開始)[^0-9]{0,40}((?:19|20)[0-9]{2}))",
+                 std::regex::icase),
+      std::regex(R"(((?:19|20)[0-9]{2})[^\n]{0,40}(?:release(?:d| date)?|launch(?:ed)?|发售|发行|発売|配信開始))",
+                 std::regex::icase)};
+  std::set<int> years;
+  for (const auto& pattern : patterns) {
+    for (std::sregex_iterator it(text.begin(), text.end(), pattern), end; it != end; ++it) {
+      const int year = std::stoi((*it)[1].str());
+      if (year >= 1980 && year <= 2100) years.insert(year);
+    }
+  }
+  if (years.size() != 1) return std::nullopt;
+  return *years.begin();
+}
+
+std::string sourceFamily(const std::string& domain, const MatchingConfig& config) {
+  if (listedDomain(domain, {"bangumi.tv", "bgm.tv"})) return "bangumi";
+  if (listedDomain(domain, {"vndb.org"})) return "vndb";
+  for (const auto& root : config.authoritativeDomains) {
+    if (listedDomain(domain, {root})) return root;
+  }
+  for (const auto& root : config.trustedDomains) {
+    if (listedDomain(domain, {root})) return root;
+  }
+  return domain;
 }
 
 void deduplicateCandidates(std::vector<Candidate>& values) {
@@ -63,7 +99,190 @@ void deduplicateCandidates(std::vector<Candidate>& values) {
   values = std::move(deduped);
 }
 
+std::string truncateForStorage(std::string value, std::size_t limit) {
+  if (value.size() <= limit) return value;
+  value.resize(limit);
+  return value;
+}
+
+bool containsNormalized(const std::string& haystack, const std::string& needle) {
+  return !needle.empty() && haystack.find(needle) != std::string::npos;
+}
+
+bool containsExplicitRelation(const std::string& text, const std::string& character,
+                              const std::string& work) {
+  if (!containsNormalized(text, character) || !containsNormalized(text, work)) return false;
+  const std::vector<std::string> patterns{
+      character + " 登场于" + work,
+      character + " 登場於" + work,
+      character + " appears in " + work,
+      character + " is a character in " + work,
+      work + " 角色 " + character,
+      work + " character " + character,
+  };
+  return std::any_of(patterns.begin(), patterns.end(), [&](const std::string& pattern) {
+    return text.find(pattern) != std::string::npos;
+  });
+}
+
+void appendEvidenceUrl(std::string& target, const std::string& url) {
+  if (url.empty() || target.find(url) != std::string::npos) return;
+  if (!target.empty()) target += "\n";
+  target += url;
+}
+
 }  // namespace
+
+std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
+                                           const std::vector<Candidate>& localCandidates,
+                                           const std::vector<WebSearchResult>& searchResults,
+                                           const MatchingConfig& config,
+                                           std::vector<WebEvidence>* audit) {
+  struct Prepared {
+    WebEvidence evidence;
+    std::string normalizedText;
+    DomainTrust trust{DomainTrust::Untrusted};
+  };
+  std::vector<Prepared> prepared;
+  prepared.reserve(searchResults.size());
+  for (const auto& item : searchResults) {
+    Prepared value;
+    value.evidence.normalizedQuery = normalizeText(item.query);
+    value.evidence.url = truncateForStorage(item.url, 2048);
+    value.evidence.domain = truncateForStorage(domainOf(item.url), 255);
+    value.evidence.sourceFamily =
+        truncateForStorage(sourceFamily(value.evidence.domain, config), 255);
+    value.evidence.title = truncateForStorage(item.title, 1024);
+    value.evidence.snippet = item.snippet;
+    value.evidence.score = item.score;
+    value.normalizedText = normalizeText(item.title + " " + item.snippet);
+    value.evidence.extractedYear = extractReleaseYear(item.title + " " + item.snippet);
+    value.trust = domainTrust(value.evidence.domain, config);
+    value.evidence.grade = value.trust == DomainTrust::Authoritative
+                                ? EvidenceGrade::Authoritative
+                                : (value.trust == DomainTrust::Trusted
+                                       ? EvidenceGrade::SingleTrusted
+                                       : EvidenceGrade::None);
+    if (item.score < config.tavilyThreshold) {
+      value.evidence.decisionReason = "搜索相关度低于阈值";
+    } else if (value.trust == DomainTrust::Untrusted) {
+      value.evidence.decisionReason = "非配置可信域名，仅保留审计";
+    }
+    prepared.push_back(std::move(value));
+  }
+
+  std::vector<Candidate> candidates;
+  std::vector<bool> matched(prepared.size());
+  for (const auto& local : localCandidates) {
+    const auto character = normalizeText(local.characterName);
+    const auto work = normalizeText(local.workTitle);
+    if (character.empty() || work.empty()) continue;
+    std::set<std::string> trustedFamilies;
+    bool authoritative = false;
+    std::vector<std::size_t> supporting;
+    for (std::size_t index = 0; index < prepared.size(); ++index) {
+      auto& item = prepared[index];
+      if (item.evidence.score < config.tavilyThreshold ||
+          item.trust == DomainTrust::Untrusted ||
+          !containsNormalized(item.normalizedText, character) ||
+          !containsNormalized(item.normalizedText, work)) {
+        continue;
+      }
+      matched[index] = true;
+      supporting.push_back(index);
+      trustedFamilies.insert(item.evidence.sourceFamily);
+      authoritative = authoritative || item.trust == DomainTrust::Authoritative;
+      item.evidence.matchedCharacter = local.characterName;
+      item.evidence.matchedWork = local.workTitle;
+      item.evidence.accepted = true;
+      item.evidence.decisionReason = "网页同时包含基础库候选的角色与作品";
+    }
+    const bool consensus = trustedFamilies.size() >= 2;
+    if (!authoritative && !consensus) continue;
+    Candidate verified = local;
+    verified.evidenceGrade = authoritative ? EvidenceGrade::Authoritative
+                                           : EvidenceGrade::TrustedConsensus;
+    verified.score = authoritative ? 0.96 : 0.94;
+    verified.reason = authoritative
+                          ? "权威网页确认基础库角色—作品关系；年份沿用基础库最早记录"
+                          : "两个独立可信来源确认基础库角色—作品关系；年份沿用基础库最早记录";
+    for (const auto index : supporting) {
+      appendEvidenceUrl(verified.evidenceUrl, prepared[index].evidence.url);
+      if (consensus && !authoritative) {
+        prepared[index].evidence.grade = EvidenceGrade::TrustedConsensus;
+      }
+    }
+    candidates.push_back(std::move(verified));
+  }
+
+  if (localCandidates.empty()) {
+    const auto splits = candidateSplits(nomination.rawText);
+    for (const auto& [characterName, workTitle] : splits) {
+      const auto character = normalizeText(characterName);
+      const auto work = normalizeText(workTitle);
+      if (character.empty() || work.empty()) continue;
+      std::map<int, std::vector<std::size_t>> byYear;
+      for (std::size_t index = 0; index < prepared.size(); ++index) {
+        auto& item = prepared[index];
+        if (item.evidence.score < config.tavilyThreshold ||
+            item.trust == DomainTrust::Untrusted || !item.evidence.extractedYear ||
+            !containsExplicitRelation(item.normalizedText, character, work)) {
+          continue;
+        }
+        matched[index] = true;
+        item.evidence.matchedCharacter = characterName;
+        item.evidence.matchedWork = workTitle;
+        byYear[*item.evidence.extractedYear].push_back(index);
+      }
+      if (byYear.size() != 1) continue;
+      const auto& [year, indexes] = *byYear.begin();
+      std::set<std::string> families;
+      bool authoritative = false;
+      for (const auto index : indexes) {
+        families.insert(prepared[index].evidence.sourceFamily);
+        authoritative = authoritative ||
+                        prepared[index].trust == DomainTrust::Authoritative;
+      }
+      if (!authoritative && families.size() < 2) continue;
+      Candidate verified;
+      verified.source = "web-verified";
+      verified.characterExternalId = sha256Text(character).substr(0, 16);
+      verified.characterName = displayClean(characterName);
+      verified.workExternalId = sha256Text(work).substr(0, 16);
+      verified.workTitle = displayClean(workTitle);
+      verified.earliestYear = year;
+      verified.score = authoritative ? 0.96 : 0.94;
+      verified.evidenceGrade = authoritative ? EvidenceGrade::Authoritative
+                                             : EvidenceGrade::TrustedConsensus;
+      verified.reason = authoritative
+                            ? "权威网页包含完整角色—作品—原始发行年份证据"
+                            : "两个独立可信来源给出一致的角色—作品—原始发行年份";
+      for (const auto index : indexes) {
+        auto& item = prepared[index].evidence;
+        item.accepted = true;
+        item.grade = verified.evidenceGrade;
+        item.decisionReason = verified.reason;
+        appendEvidenceUrl(verified.evidenceUrl, item.url);
+      }
+      verified.candidateId = makeCandidateId(verified.source, verified.characterExternalId,
+                                              verified.workExternalId);
+      candidates.push_back(std::move(verified));
+    }
+  }
+
+  if (audit) {
+    for (std::size_t index = 0; index < prepared.size(); ++index) {
+      auto& item = prepared[index].evidence;
+      if (item.decisionReason.empty()) {
+        item.decisionReason = matched[index] ? "证据不足以形成权威单源或可信双源"
+                                             : "未同时匹配角色与作品";
+      }
+      audit->push_back(std::move(item));
+    }
+  }
+  deduplicateCandidates(candidates);
+  return candidates;
+}
 
 Matcher::Matcher(Database* database, const AppConfig& config)
     : database_(database), config_(config) {
@@ -202,98 +421,116 @@ std::vector<Candidate> Matcher::onlineCandidates(const Nomination& nomination) {
   return candidates;
 }
 
-std::vector<Candidate> Matcher::tavilyEvidence(const Nomination& nomination) {
-  std::vector<Candidate> candidates;
-  if (!http_ || config_.tavilyApiKey.empty()) return candidates;
+std::vector<Candidate> Matcher::tavilyEvidence(
+    const Nomination& nomination, const std::vector<Candidate>& localCandidates) {
+  if (!http_ || config_.tavilyApiKey.empty() || config_.matching.webMaxQueries == 0) return {};
 
-  nlohmann::json request{
-      {"query", nomination.rawText + " 角色 作品 发售日"},
-      {"search_depth", "basic"},
-      {"max_results", 5},
-      {"include_answer", false},
-      {"include_raw_content", false},
-  };
-  if (!config_.matching.trustedDomains.empty()) {
-    request["include_domains"] = config_.matching.trustedDomains;
-  }
-  const auto response = http_->postJson(
-      "https://api.tavily.com/search", request.dump(),
-      {"Authorization: Bearer " + config_.tavilyApiKey});
-  const auto body = nlohmann::json::parse(response.body);
-
-  struct Evidence {
-    std::string url;
-    std::string domain;
-    std::string title;
+  struct Query {
     std::string text;
-    std::optional<int> year;
-    double score{};
+    std::string depth;
+    unsigned maxResults{};
   };
-  std::vector<Evidence> evidence;
-  for (const auto& item : body.value("results", nlohmann::json::array())) {
-    const auto score = item.value("score", 0.0);
-    const auto url = item.value("url", "");
-    const auto domain = domainOf(url);
-    if (score < config_.matching.tavilyThreshold || !trustedDomain(domain, config_.matching)) {
-      continue;
+  std::vector<Query> queries;
+  std::set<std::string> seenQueries;
+  auto addQuery = [&](std::string text, std::string depth, unsigned maxResults) {
+    if (queries.size() >= config_.matching.webMaxQueries) return;
+    text = displayClean(text);
+    const auto normalized = normalizeText(text);
+    if (normalized.empty() || !seenQueries.insert(normalized).second) return;
+    queries.push_back({std::move(text), std::move(depth),
+                       std::min(maxResults, config_.matching.webMaxResults)});
+  };
+
+  const auto raw = displayClean(nomination.rawText);
+  addQuery(raw + " 角色 作品 发售日", "basic", 10);
+  addQuery(raw + " character game visual novel release date", "basic", 10);
+
+  std::vector<WebSearchResult> results;
+  std::set<std::string> seenUrls;
+  auto runQueries = [&](std::size_t begin) {
+    for (std::size_t index = begin; index < queries.size(); ++index) {
+      const auto& query = queries[index];
+      try {
+        nlohmann::json request{
+            {"query", query.text},
+            {"search_depth", query.depth},
+            {"max_results", query.maxResults},
+            {"include_answer", false},
+            {"include_raw_content", false},
+        };
+        const auto response = http_->postJson(
+            "https://api.tavily.com/search", request.dump(),
+            {"Authorization: Bearer " + config_.tavilyApiKey}, 2);
+        const auto body = nlohmann::json::parse(response.body);
+        for (const auto& item : body.value("results", nlohmann::json::array())) {
+          const auto url = item.value("url", "");
+          if (url.empty() || !seenUrls.insert(url).second) continue;
+          results.push_back({query.text, url, item.value("title", ""),
+                             item.value("content", ""), item.value("score", 0.0)});
+        }
+      } catch (const std::exception& error) {
+        const std::string message = error.what();
+        if (message.find("status=401") != std::string::npos ||
+            message.find("status=403") != std::string::npos ||
+            message.find("status=429") != std::string::npos) {
+          throw;
+        }
+        std::cerr << "警告：网页查询失败，继续处理其他查询：" << message << "\n";
+      }
     }
-    const auto title = item.value("title", "");
-    const auto content = item.value("content", "");
-    evidence.push_back({url, domain, title, title + " " + content,
-                        extractYear(title + " " + content), score});
-  }
+  };
 
-  const auto splits = candidateSplits(nomination.rawText);
-  const std::string character = splits.empty() ? displayClean(nomination.rawText) : splits.front().first;
-  const std::string work = splits.empty() ? std::string{} : splits.front().second;
-
-  std::map<int, std::vector<Evidence>> byYear;
-  for (const auto& item : evidence) {
-    const auto normalizedEvidence = normalizeText(item.text);
-    const bool mentionsTriple = !work.empty() &&
-                                normalizedEvidence.find(normalizeText(character)) != std::string::npos &&
-                                normalizedEvidence.find(normalizeText(work)) != std::string::npos;
-    if (item.year && mentionsTriple) byYear[*item.year].push_back(item);
-    Candidate single;
-    single.source = "web";
-    single.characterExternalId = sha256Text(normalizeText(character)).substr(0, 16);
-    single.characterName = character;
-    single.workExternalId = sha256Text(normalizeText(work.empty() ? item.title : work)).substr(0, 16);
-    single.workTitle = work.empty() ? item.title : work;
-    single.earliestYear = item.year;
-    single.score = std::min(0.79, item.score);
-    single.evidenceUrl = item.url;
-    single.reason = "单一网页证据，只能进入人工复核";
-    single.candidateId = makeCandidateId(single.source, single.characterExternalId,
-                                         single.workExternalId);
-    candidates.push_back(std::move(single));
-  }
-
-  for (const auto& [year, items] : byYear) {
-    std::set<std::string> domains;
-    for (const auto& item : items) domains.insert(item.domain);
-    if (domains.size() < 2 || character.empty() || work.empty()) continue;
-    Candidate aggregate;
-    aggregate.source = "web-verified";
-    aggregate.characterExternalId = sha256Text(normalizeText(character)).substr(0, 16);
-    aggregate.characterName = character;
-    aggregate.workExternalId = sha256Text(normalizeText(work)).substr(0, 16);
-    aggregate.workTitle = work;
-    aggregate.earliestYear = year;
-    aggregate.score = 0.91;
-    for (const auto& item : items) {
-      if (!aggregate.evidenceUrl.empty()) aggregate.evidenceUrl += "\n";
-      aggregate.evidenceUrl += item.url;
+  runQueries(0);
+  auto verified =
+      evaluateWebEvidence(nomination, localCandidates, results, config_.matching, nullptr);
+  if (verified.empty() && queries.size() < config_.matching.webMaxQueries) {
+    const auto deepBegin = queries.size();
+    std::vector<Candidate> shortlist = localCandidates;
+    std::sort(shortlist.begin(), shortlist.end(), [](const Candidate& left,
+                                                     const Candidate& right) {
+      return left.score > right.score;
+    });
+    std::set<std::string> identities;
+    std::size_t selected = 0;
+    for (const auto& candidate : shortlist) {
+      if (selected >= 3 || candidate.characterName.empty() || candidate.workTitle.empty()) break;
+      const auto identity =
+          normalizeText(candidate.characterName) + "\n" + normalizeText(candidate.workTitle);
+      if (!identities.insert(identity).second) continue;
+      addQuery("\"" + candidate.characterName + "\" \"" + candidate.workTitle +
+                   "\" character release date 発売日",
+               "advanced", config_.matching.webMaxResults);
+      ++selected;
     }
-    aggregate.reason = "两个独立可信域名给出一致的完整三元组";
-    aggregate.candidateId = makeCandidateId(aggregate.source, aggregate.characterExternalId,
-                                            aggregate.workExternalId);
-    candidates.push_back(std::move(aggregate));
+    if (localCandidates.empty()) {
+      for (const auto& [character, work] : candidateSplits(nomination.rawText)) {
+        if (work.empty()) continue;
+        addQuery("\"" + character + "\" \"" + work +
+                     "\" character release date 発売日",
+                 "advanced", config_.matching.webMaxResults);
+      }
+    }
+    if (!shortlist.empty() && !shortlist.front().workTitle.empty()) {
+      addQuery("\"" + shortlist.front().workTitle +
+                   "\" original release date 初回 発売日",
+               "advanced", config_.matching.webMaxResults);
+    }
+    runQueries(deepBegin);
   }
-  deduplicateCandidates(candidates);
-  return candidates;
+
+  std::vector<WebEvidence> audit;
+  verified = evaluateWebEvidence(nomination, localCandidates, results, config_.matching, &audit);
+  if (database_ && database_->available()) {
+    for (const auto& evidence : audit) {
+      try {
+        database_->saveWebEvidence(evidence);
+      } catch (...) {
+        // Evidence persistence is best-effort and must not affect matching.
+      }
+    }
+  }
+  return verified;
 }
-
 Resolution Matcher::choose(const Nomination& nomination, std::vector<Candidate> candidates) {
   Resolution result;
   result.nomination = nomination;
@@ -316,15 +553,26 @@ Resolution Matcher::choose(const Nomination& nomination, std::vector<Candidate> 
   const auto& best = result.candidates.front();
   const bool enoughGap = result.candidates.size() == 1 ||
                          best.score - result.candidates[1].score >= config_.matching.minimumGap;
-  if (best.score >= config_.matching.confirmThreshold && enoughGap && best.earliestYear &&
+  const bool webVerified = best.evidenceGrade == EvidenceGrade::Authoritative ||
+                           best.evidenceGrade == EvidenceGrade::TrustedConsensus;
+  const bool verifiedConflict = webVerified && std::any_of(
+      result.candidates.begin() + 1, result.candidates.end(), [&](const Candidate& candidate) {
+        return candidate.candidateId != best.candidateId &&
+               (candidate.evidenceGrade == EvidenceGrade::Authoritative ||
+                candidate.evidenceGrade == EvidenceGrade::TrustedConsensus);
+      });
+  if (best.score >= config_.matching.confirmThreshold && (enoughGap || webVerified) &&
+      !verifiedConflict && best.earliestYear &&
       !best.characterName.empty() && !best.workTitle.empty()) {
     result.status = ResolutionStatus::Confirmed;
     result.selected = best;
     result.reason = best.reason;
   } else {
     result.status = ResolutionStatus::Ambiguous;
-    result.reason = !best.earliestYear ? "最高分候选缺少可信发行年份"
-                                      : "候选分数或领先差距不足，需要人工确认";
+    result.reason = !best.earliestYear
+                        ? "最高分候选缺少可信发行年份"
+                        : (verifiedConflict ? "多个候选分别获得可信网页支持，存在证据冲突"
+                                            : "候选分数或领先差距不足，需要人工确认");
   }
   return result;
 }
@@ -336,19 +584,48 @@ Resolution Matcher::resolve(const Nomination& nomination) {
     candidates.insert(candidates.end(), std::make_move_iterator(online.begin()),
                       std::make_move_iterator(online.end()));
   }
-  const bool needsSearchEvidence = candidates.empty() || std::none_of(
-      candidates.begin(), candidates.end(), [&](const Candidate& candidate) {
-        return candidate.score >= config_.matching.confirmThreshold && candidate.earliestYear;
-      });
-  if (needsSearchEvidence && http_ && !config_.tavilyApiKey.empty()) {
-    auto web = tavilyEvidence(nomination);
-    candidates.insert(candidates.end(), std::make_move_iterator(web.begin()),
-                      std::make_move_iterator(web.end()));
+  std::vector<const Candidate*> ranked;
+  ranked.reserve(candidates.size());
+  for (const auto& candidate : candidates) ranked.push_back(&candidate);
+  std::sort(ranked.begin(), ranked.end(), [](const Candidate* left, const Candidate* right) {
+    return left->score > right->score;
+  });
+  const bool bestComplete = !ranked.empty() && ranked.front()->earliestYear &&
+                            !ranked.front()->characterName.empty() &&
+                            !ranked.front()->workTitle.empty();
+  const bool bestAboveThreshold = !ranked.empty() &&
+                                  ranked.front()->score >= config_.matching.confirmThreshold;
+  const bool bestHasGap = ranked.size() < 2 ||
+                          ranked.front()->score - ranked[1]->score >=
+                              config_.matching.minimumGap;
+  const bool needsSearchEvidence =
+      ranked.empty() || !bestComplete || !bestAboveThreshold || !bestHasGap;
+  if (needsSearchEvidence && config_.matching.enableOnlineFallback &&
+      config_.tavilyApiKey.empty() && !missingTavilyWarned_) {
+    std::cerr << "警告：未配置 TAVILY_API_KEY，模糊条目只能使用 VNDB 在线补充，"
+                 "不会执行全网可信搜索\n";
+    missingTavilyWarned_ = true;
+  }
+  if (needsSearchEvidence && http_ && !config_.tavilyApiKey.empty() && !tavilyDisabled_) {
+    try {
+      auto web = tavilyEvidence(nomination, candidates);
+      candidates.insert(candidates.end(), std::make_move_iterator(web.begin()),
+                        std::make_move_iterator(web.end()));
+      deduplicateCandidates(candidates);
+    } catch (const std::exception& error) {
+      // Authentication and exhausted quotas should not produce hundreds of
+      // repeated requests; transient per-query failures are handled above.
+      std::cerr << "警告：Tavily 认证、额度或限流不可用，后续条目不再发起全网搜索："
+                << error.what() << "\n";
+      tavilyDisabled_ = true;
+    }
   }
   auto result = choose(nomination, std::move(candidates));
   if (database_ && database_->available() && result.status == ResolutionStatus::Confirmed &&
-      result.selected && (result.selected->source == "vndb-live" ||
-                          result.selected->source == "web-verified")) {
+      result.selected &&
+      (result.selected->source == "vndb-live" || result.selected->source == "web-verified" ||
+       result.selected->evidenceGrade == EvidenceGrade::Authoritative ||
+       result.selected->evidenceGrade == EvidenceGrade::TrustedConsensus)) {
     try {
       database_->saveSupplement(nomination.normalizedText, *result.selected);
     } catch (...) {

@@ -41,6 +41,12 @@ AppConfig loadConfig(const std::filesystem::path& path) {
       config.matching.confirmThreshold = it->value("confirm_threshold", config.matching.confirmThreshold);
       config.matching.minimumGap = it->value("minimum_gap", config.matching.minimumGap);
       config.matching.tavilyThreshold = it->value("tavily_threshold", config.matching.tavilyThreshold);
+      config.matching.webMaxResults = it->value("web_max_results", config.matching.webMaxResults);
+      config.matching.webMaxQueries = it->value("web_max_queries", config.matching.webMaxQueries);
+      if (it->contains("authoritative_domains")) {
+        config.matching.authoritativeDomains =
+            it->at("authoritative_domains").get<std::vector<std::string>>();
+      }
       if (it->contains("trusted_domains")) {
         config.matching.trustedDomains = it->at("trusted_domains").get<std::vector<std::string>>();
       }

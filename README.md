@@ -83,6 +83,10 @@ build-ninja/gal-year.exe review import --file "C:/path/人工复核后的分析�
 - Bangumi Archive 仅导入 `type=4` 游戏；包含 NSFW/R18 条目。
 - VNDB 使用 Kana API 同步 VN、角色、别名、关系及特定 release 日期。
 - VNDB 关系带特定 release 时优先用该 release 年份，否则回退到 VN 初始发行年份。
-- Tavily 只保留配置中的可信域名及分数不低于阈值的结果；单一网页不会自动确认。只有两个独立可信域名对完整角色—作品—年份三元组给出一致证据时，才可达到自动确认阈值。
+- Tavily 搜索不预先限制域名，先做全网召回，再按 `authoritative_domains` 与
+  `trusted_domains` 后置过滤。权威域名单页可确认角色—作品关系；普通可信来源必须由
+  两个独立来源家族交叉验证。基础库候选确认后仍采用 VNDB/Bangumi 的最早登场年份；
+  仅网页补充的候选还必须对角色、作品和原始发行年份给出一致证据。单页普通结果、
+  同源转载、年份冲突或字段不完整的结果只进入人工复核。
 
 Bangumi Archive 每周更新，完整压缩包较大；同步时会校验 `latest.json` 提供的 SHA-256。全量同步写入新 generation，只有完整成功才切换活动版本。

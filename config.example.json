@@ -12,6 +12,12 @@
     "confirm_threshold": 0.90,
     "minimum_gap": 0.08,
     "tavily_threshold": 0.70,
+    "web_max_queries": 6,
+    "web_max_results": 20,
+    "authoritative_domains": [
+      "store.steampowered.com",
+      "dlsite.com"
+    ],
     "trusted_domains": [
       "vndb.org",
       "bangumi.tv",

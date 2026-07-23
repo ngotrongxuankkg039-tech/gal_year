@@ -8,6 +8,7 @@
 namespace gal_year {
 
 enum class ResolutionStatus { Confirmed, Ambiguous, Unresolved, Ignored };
+enum class EvidenceGrade { None, SingleTrusted, TrustedConsensus, Authoritative };
 
 struct Nomination {
   std::string workbookFingerprint;
@@ -30,8 +31,33 @@ struct Candidate {
   std::string workTitle;
   std::optional<int> earliestYear;
   double score{};
+  EvidenceGrade evidenceGrade{EvidenceGrade::None};
   std::string evidenceUrl;
   std::string reason;
+};
+
+struct WebEvidence {
+  std::string normalizedQuery;
+  std::string url;
+  std::string domain;
+  std::string sourceFamily;
+  std::string title;
+  std::string snippet;
+  std::string matchedCharacter;
+  std::string matchedWork;
+  std::optional<int> extractedYear;
+  EvidenceGrade grade{EvidenceGrade::None};
+  std::string decisionReason;
+  double score{};
+  bool accepted{};
+};
+
+struct WebSearchResult {
+  std::string query;
+  std::string url;
+  std::string title;
+  std::string snippet;
+  double score{};
 };
 
 struct Resolution {
@@ -87,5 +113,14 @@ inline std::string_view toString(ResolutionStatus status) {
   return "unresolved";
 }
 
-}  // namespace gal_year
+inline std::string_view toString(EvidenceGrade grade) {
+  switch (grade) {
+    case EvidenceGrade::None: return "none";
+    case EvidenceGrade::SingleTrusted: return "single_trusted";
+    case EvidenceGrade::TrustedConsensus: return "trusted_consensus";
+    case EvidenceGrade::Authoritative: return "authoritative";
+  }
+  return "none";
+}
 
+}  // namespace gal_year

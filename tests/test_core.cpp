@@ -52,6 +52,110 @@ TEST_CASE("Unicode normalization and candidate splitting") {
   REQUIRE(sha256Text("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
+TEST_CASE("web evidence uses authority and independent source consensus") {
+  MatchingConfig config;
+  config.tavilyThreshold = 0.70;
+  config.authoritativeDomains = {"official.example"};
+  config.trustedDomains = {"official.example", "trusted-a.example", "trusted-b.example"};
+
+  Nomination nomination;
+  nomination.rawText = "游戏A，角色A";
+  nomination.normalizedText = normalizeText(nomination.rawText);
+  Candidate local;
+  local.candidateId = "local-a";
+  local.source = "bangumi";
+  local.characterExternalId = "c1";
+  local.characterName = "角色A";
+  local.workExternalId = "w1";
+  local.workTitle = "游戏A";
+  local.earliestYear = 2018;
+  local.score = 0.88;
+
+  auto result = [](std::string domain, std::string snippet, double score = 0.90) {
+    return WebSearchResult{"query", "https://" + domain + "/page", "角色A 游戏A",
+                           std::move(snippet), score};
+  };
+
+  SECTION("authoritative source disambiguates a base candidate and keeps its year") {
+    const auto candidates = evaluateWebEvidence(
+        nomination, {local}, {result("official.example", "角色A 是游戏A中的角色")}, config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().candidateId == "local-a");
+    REQUIRE(candidates.front().earliestYear == 2018);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::Authoritative);
+  }
+
+  SECTION("two independent trusted families confirm a base candidate") {
+    const auto candidates = evaluateWebEvidence(
+        nomination, {local},
+        {result("trusted-a.example", "角色A 是游戏A中的角色"),
+         result("trusted-b.example", "游戏A 角色介绍：角色A")},
+        config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::TrustedConsensus);
+  }
+
+  SECTION("same family duplicates and a single trusted page do not confirm") {
+    const auto candidates = evaluateWebEvidence(
+        nomination, {local},
+        {result("trusted-a.example", "角色A 是游戏A中的角色"),
+         result("sub.trusted-a.example", "游戏A 角色介绍：角色A")},
+        config);
+    REQUIRE(candidates.empty());
+  }
+
+  SECTION("low relevance and incomplete fields stay unconfirmed") {
+    REQUIRE(evaluateWebEvidence(
+                nomination, {local},
+                {result("official.example", "角色A 是某个游戏角色", 0.60)}, config)
+                .empty());
+    REQUIRE(evaluateWebEvidence(
+                nomination, {local},
+                {WebSearchResult{"query", "https://official.example/page", "角色A",
+                                 "角色A 的角色介绍", 0.90}}, config)
+                .empty());
+  }
+}
+
+TEST_CASE("web-only candidates require a complete and consistent release triple") {
+  MatchingConfig config;
+  config.tavilyThreshold = 0.70;
+  config.authoritativeDomains = {"official.example"};
+  config.trustedDomains = {"official.example", "trusted-a.example", "trusted-b.example"};
+  Nomination nomination;
+  nomination.rawText = "游戏A，角色A";
+  nomination.normalizedText = normalizeText(nomination.rawText);
+  auto result = [](std::string domain, std::string snippet) {
+    return WebSearchResult{"query", "https://" + domain + "/page", "角色A 游戏A",
+                           std::move(snippet), 0.90};
+  };
+
+  SECTION("two sources agreeing on a release year create a supplement") {
+    const auto candidates = evaluateWebEvidence(
+        nomination, {},
+        {result("trusted-a.example", "角色A 登场于游戏A，2018 年发售"),
+         result("trusted-b.example", "角色A is a character in 游戏A, released in 2018")},
+        config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().source == "web-verified");
+    REQUIRE(candidates.front().earliestYear == 2018);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::TrustedConsensus);
+  }
+
+  SECTION("conflicting or unrelated years are rejected") {
+    REQUIRE(evaluateWebEvidence(
+                nomination, {},
+                {result("trusted-a.example", "角色A 登场于游戏A，2018 年发售"),
+                 result("trusted-b.example", "角色A 登场于游戏A，2019 年发售")},
+                config)
+                .empty());
+    REQUIRE(evaluateWebEvidence(
+                nomination, {},
+                {result("official.example", "角色A 游戏A 2018 周年纪念")}, config)
+                .empty());
+  }
+}
+
 #ifdef _WIN32
 TEST_CASE("JSON POST fallback keeps secrets out of command line and cleans temporary files") {
   const auto firstRecord = std::filesystem::temp_directory_path() / "gal-year-fake-curl-1.txt";

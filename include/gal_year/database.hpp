@@ -30,6 +30,7 @@ class Database {
   std::vector<Candidate> globalAliasCandidates(const std::string& normalizedRaw);
   std::vector<Candidate> supplementalCandidates(const std::string& normalizedRaw);
   void saveSupplement(const std::string& normalizedRaw, const Candidate& candidate);
+  void saveWebEvidence(const WebEvidence& evidence);
   std::vector<Candidate> findCandidates(const std::string& characterNormalized,
                                         const std::optional<std::string>& workNormalized);
   void saveImport(const AnalysisResult& result);

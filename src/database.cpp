@@ -337,6 +337,33 @@ void Database::saveSupplement(const std::string& normalizedRaw, const Candidate&
 #endif
 }
 
+void Database::saveWebEvidence(const WebEvidence& evidence) {
+#ifdef GAL_YEAR_HAS_MYSQL
+  requireConnection(impl_->connection.get());
+  std::unique_ptr<sql::PreparedStatement> statement(impl_->connection->prepareStatement(
+      "INSERT INTO web_evidence(normalized_query,url,domain_name,source_family,result_title,"
+      "snippet,matched_character,matched_work,extracted_year,evidence_grade,decision_reason,"
+      "tavily_score,accepted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+  statement->setString(1, evidence.normalizedQuery);
+  statement->setString(2, evidence.url);
+  statement->setString(3, evidence.domain);
+  statement->setString(4, evidence.sourceFamily);
+  statement->setString(5, evidence.title);
+  statement->setString(6, evidence.snippet);
+  statement->setString(7, evidence.matchedCharacter);
+  statement->setString(8, evidence.matchedWork);
+  if (evidence.extractedYear) statement->setInt(9, *evidence.extractedYear);
+  else statement->setNull(9, sql::DataType::SMALLINT);
+  statement->setString(10, std::string(toString(evidence.grade)));
+  statement->setString(11, evidence.decisionReason);
+  statement->setDouble(12, evidence.score);
+  statement->setBoolean(13, evidence.accepted);
+  statement->executeUpdate();
+#else
+  (void)evidence;
+#endif
+}
+
 std::vector<Candidate> Database::findCandidates(const std::string& characterNormalized,
                                                 const std::optional<std::string>& workNormalized) {
   std::vector<Candidate> result;

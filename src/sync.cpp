@@ -139,9 +139,13 @@ void SyncService::syncVndb(bool resume, std::optional<int> maxPages) {
   try {
     while (true) {
       nlohmann::json request{
-          {"filters", nlohmann::json::array({"id", ">", lastId})},
+          {"filters", nlohmann::json::array()},
           {"sort", "id"}, {"results", 100}, {"page", 1},
       };
+      const auto initialCursor = stage == "vn" ? "v0" : "c0";
+      if (!lastId.empty() && lastId != initialCursor) {
+        request["filters"] = nlohmann::json::array({"id", ">", lastId});
+      }
       if (stage == "vn") {
         request["fields"] = "id,title,alttitle,aliases,released";
       } else {

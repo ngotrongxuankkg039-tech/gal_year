@@ -24,10 +24,12 @@ class HttpClient {
 
  private:
   std::string userAgent_;
+#ifdef _WIN32
+  mutable bool preferExternalJsonPost_{};
+#endif
   HttpResponse request(const std::string& method, const std::string& url,
                        const std::string& body, const std::vector<std::string>& headers,
                        int retries) const;
 };
 
 }  // namespace gal_year
-

@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -55,6 +56,14 @@ curl_slist* makeHeaders(const std::vector<std::string>& input) {
   curl_slist* list = nullptr;
   for (const auto& header : input) list = curl_slist_append(list, header.c_str());
   return list;
+}
+
+void validateHeaders(const std::vector<std::string>& headers) {
+  for (const auto& header : headers) {
+    if (header.find_first_of("\r\n") != std::string::npos) {
+      throw std::invalid_argument("HTTP 请求头不得包含换行符");
+    }
+  }
 }
 
 #ifdef _WIN32
@@ -106,6 +115,63 @@ std::wstring quoteWindowsArgument(const std::wstring& value) {
   return result;
 }
 
+class TemporaryFile {
+ public:
+  TemporaryFile() {
+    const auto directory = std::filesystem::temp_directory_path().wstring();
+    wchar_t buffer[MAX_PATH]{};
+    if (GetTempFileNameW(directory.c_str(), L"gyh", 0, buffer) == 0) {
+      throw std::runtime_error("无法创建外部 curl 临时文件");
+    }
+    path_ = buffer;
+  }
+
+  ~TemporaryFile() {
+    std::error_code ignored;
+    std::filesystem::remove(path_, ignored);
+  }
+
+  TemporaryFile(const TemporaryFile&) = delete;
+  TemporaryFile& operator=(const TemporaryFile&) = delete;
+
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+void writeBinaryFile(const std::filesystem::path& path, const std::string& value) {
+  std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+  if (!stream) throw std::runtime_error("无法写入外部 curl 临时文件");
+  stream.write(value.data(), static_cast<std::streamsize>(value.size()));
+  if (!stream) throw std::runtime_error("无法写入完整的外部 curl 临时文件");
+}
+
+DWORD runCurlProcess(const std::filesystem::path& executable,
+                     const std::vector<std::wstring>& arguments) {
+  std::wstring commandLine;
+  for (const auto& argument : arguments) {
+    if (!commandLine.empty()) commandLine.push_back(L' ');
+    commandLine += quoteWindowsArgument(argument);
+  }
+  std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
+  mutableCommand.push_back(L'\0');
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  const auto application = executable.wstring();
+  if (!CreateProcessW(application.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+    return (std::numeric_limits<DWORD>::max)();
+  }
+  WaitForSingleObject(process.hProcess, INFINITE);
+  DWORD exitCode = 1;
+  GetExitCodeProcess(process.hProcess, &exitCode);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return exitCode;
+}
+
 bool runFallbackCurl(const std::string& url, const std::filesystem::path& destination,
                      const std::string& userAgent, bool boundedRequest) {
   const auto executable = fallbackCurlExecutable();
@@ -123,27 +189,76 @@ bool runFallbackCurl(const std::string& url, const std::filesystem::path& destin
   }
   arguments.push_back(utf8ToWide(url));
 
-  std::wstring commandLine;
-  for (const auto& argument : arguments) {
-    if (!commandLine.empty()) commandLine.push_back(L' ');
-    commandLine += quoteWindowsArgument(argument);
+  return runCurlProcess(*executable, arguments) == 0;
+}
+
+struct FallbackJsonResult {
+  bool attempted{};
+  DWORD exitCode{};
+  long status{};
+  std::string body;
+};
+
+long readHttpStatus(const std::filesystem::path& path) {
+  std::ifstream stream(path, std::ios::binary);
+  long status = 0;
+  std::string line;
+  while (std::getline(stream, line)) {
+    if (!line.starts_with("HTTP/")) continue;
+    const auto firstSpace = line.find(' ');
+    if (firstSpace == std::string::npos) continue;
+    try {
+      status = std::stol(line.substr(firstSpace + 1, 3));
+    } catch (...) {
+      // Ignore malformed proxy/intermediate status lines and keep the last valid status.
+    }
   }
-  std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
-  mutableCommand.push_back(L'\0');
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  const auto application = executable->wstring();
-  if (!CreateProcessW(application.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
-                      CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
-    return false;
+  return status;
+}
+
+FallbackJsonResult runFallbackJsonPost(const std::string& url, const std::string& body,
+                                       const std::vector<std::string>& headers,
+                                       const std::string& userAgent, int retries) {
+  const auto executable = fallbackCurlExecutable();
+  if (!executable) return {};
+
+  TemporaryFile requestFile;
+  TemporaryFile headerFile;
+  TemporaryFile responseFile;
+  TemporaryFile responseHeaderFile;
+  writeBinaryFile(requestFile.path(), body);
+  std::string headerText;
+  for (const auto& header : headers) {
+    headerText += header;
+    headerText.push_back('\n');
   }
-  WaitForSingleObject(process.hProcess, INFINITE);
-  DWORD exitCode = 1;
-  GetExitCodeProcess(process.hProcess, &exitCode);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return exitCode == 0;
+  writeBinaryFile(headerFile.path(), headerText);
+
+  std::vector<std::wstring> arguments{
+      executable->wstring(), L"--fail-with-body", L"--location", L"--show-error", L"--silent",
+      L"--connect-timeout", L"20", L"--max-time", L"90", L"--user-agent",
+      utf8ToWide(userAgent), L"--request", L"POST", L"--header",
+      L"@" + headerFile.path().wstring(), L"--data-binary",
+      L"@" + requestFile.path().wstring(), L"--output", responseFile.path().wstring(),
+      L"--dump-header", responseHeaderFile.path().wstring()};
+  if (retries > 0) {
+    arguments.emplace_back(L"--retry");
+    arguments.push_back(std::to_wstring(retries));
+    arguments.emplace_back(L"--retry-all-errors");
+  }
+  arguments.push_back(utf8ToWide(url));
+
+  FallbackJsonResult result;
+  result.attempted = true;
+  result.exitCode = runCurlProcess(*executable, arguments);
+  result.status = readHttpStatus(responseHeaderFile.path());
+  if (result.exitCode == 0 && result.status >= 200 && result.status < 300) {
+    std::ifstream stream(responseFile.path(), std::ios::binary);
+    if (!stream) throw std::runtime_error("无法读取外部 curl 响应");
+    result.body.assign(std::istreambuf_iterator<char>(stream),
+                       std::istreambuf_iterator<char>());
+  }
+  return result;
 }
 #endif
 
@@ -166,6 +281,23 @@ HttpResponse HttpClient::postJson(const std::string& url, const std::string& bod
 HttpResponse HttpClient::request(const std::string& method, const std::string& url,
                                  const std::string& body, const std::vector<std::string>& headers,
                                  int retries) const {
+  validateHeaders(headers);
+#ifdef _WIN32
+  bool externalAttempted = false;
+  DWORD externalExitCode = 0;
+  long externalStatus = 0;
+  if (method == "POST" && preferExternalJsonPost_) {
+    const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries);
+    externalAttempted = fallback.attempted;
+    externalExitCode = fallback.exitCode;
+    externalStatus = fallback.status;
+    if (fallback.attempted && fallback.exitCode == 0 && fallback.status >= 200 &&
+        fallback.status < 300) {
+      return {fallback.status, fallback.body, {}};
+    }
+    preferExternalJsonPost_ = false;
+  }
+#endif
   for (int attempt = 0; attempt <= retries; ++attempt) {
     CURL* curl = curl_easy_init();
     if (!curl) throw std::runtime_error("无法初始化 libcurl");
@@ -192,6 +324,21 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
     if (headerList) curl_slist_free_all(headerList);
     curl_easy_cleanup(curl);
     if (code == CURLE_OK && response.status >= 200 && response.status < 300) return response;
+#ifdef _WIN32
+    if (method == "POST" && response.status == 0 && !externalAttempted) {
+      std::cerr << "内置 TLS 连接失败，正在尝试 OpenSSL curl 后备...\n";
+      const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries);
+      externalAttempted = fallback.attempted;
+      externalExitCode = fallback.exitCode;
+      externalStatus = fallback.status;
+      if (fallback.attempted && fallback.exitCode == 0 && fallback.status >= 200 &&
+          fallback.status < 300) {
+        preferExternalJsonPost_ = true;
+        std::cerr << "OpenSSL curl 后备连接成功，后续 JSON POST 将直接使用该后端\n";
+        return {fallback.status, fallback.body, {}};
+      }
+    }
+#endif
     if (attempt == retries || (response.status > 0 && response.status != 429 && response.status < 500)) {
 #ifdef _WIN32
       if (method == "GET" && headers.empty()) {
@@ -211,8 +358,15 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
         std::filesystem::remove(temporary, ignored);
       }
 #endif
+      std::string fallbackDetail;
+#ifdef _WIN32
+      if (externalAttempted) {
+        fallbackDetail = " external_curl_exit=" + std::to_string(externalExitCode) +
+                         " external_http_status=" + std::to_string(externalStatus);
+      }
+#endif
       throw std::runtime_error("HTTP 请求失败: " + url + " status=" + std::to_string(response.status) +
-                               " curl=" + curl_easy_strerror(code) +
+                               " curl=" + curl_easy_strerror(code) + fallbackDetail +
                                "；可设置 GAL_YEAR_CURL 指向使用 OpenSSL 的 curl.exe");
     }
     int delay = 1 << attempt;

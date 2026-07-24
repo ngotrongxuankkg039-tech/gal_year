@@ -213,17 +213,50 @@ TEST_CASE("free search is the default and configuration parses explicit modes") 
   REQUIRE(defaults.freeMaxQueries == 4);
   REQUIRE(defaults.webMaxQueries == 1);
   REQUIRE(defaults.webMaxResults == 10);
+  REQUIRE(defaults.searxngUrl == "http://127.0.0.1:8080");
 
   const auto path = std::filesystem::temp_directory_path() / "gal-year-search-mode.json";
   {
     std::ofstream stream(path, std::ios::binary);
-    stream << R"({"matching":{"web_search_mode":"hybrid","free_max_queries":3,"web_max_queries":1}})";
+    stream << R"({"matching":{"web_search_mode":"hybrid","free_max_queries":3,"web_max_queries":1,)"
+              R"("searxng_url":"http://search.local:8888"}})";
   }
   const auto parsed = loadConfig(path);
   std::filesystem::remove(path);
   REQUIRE(parsed.matching.webSearchMode == WebSearchMode::Hybrid);
   REQUIRE(parsed.matching.freeMaxQueries == 3);
+  REQUIRE(parsed.matching.searxngUrl == "http://search.local:8888");
   REQUIRE_THROWS(parseWebSearchMode("paid-by-accident"));
+}
+
+TEST_CASE("SearXNG JSON results are bounded and deduplicated") {
+  const auto body = R"({
+    "results": [
+      {"url":"https://official.example/character","title":"角色A - 游戏A","content":"角色A 是游戏A中的角色"},
+      {"url":"https://official.example/character","title":"重复结果","content":"duplicate"},
+      {"url":"https://trusted.example/page","title":"游戏A 角色 角色A","content":"released in 2018"},
+      {"url":"","title":"无地址","content":"ignored"}
+    ]
+  })";
+  const auto results = parseSearxngResponse("角色A 游戏A", body, 2);
+  REQUIRE(results.size() == 2);
+  REQUIRE(results[0].query == "角色A 游戏A");
+  REQUIRE(results[0].url == "https://official.example/character");
+  REQUIRE(results[0].score > results[1].score);
+  REQUIRE(results[1].url == "https://trusted.example/page");
+  REQUIRE_THROWS(parseSearxngResponse("query", R"({"answers":[]})", 10));
+}
+
+TEST_CASE("local SearXNG endpoint returns destination pages", "[.network]") {
+  HttpClient client("gal-year-test/0.1.0");
+  const auto response = client.get(
+      "http://127.0.0.1:8080/search?q=Fate%20stay%20night%20Saber&format=json&language=all&"
+      "safesearch=0",
+      {"Accept: application/json"}, 0);
+  const auto results = parseSearxngResponse("Fate stay night Saber", response.body, 10);
+  REQUIRE_FALSE(results.empty());
+  REQUIRE(results.front().url.starts_with("http"));
+  REQUIRE(results.front().url.find("127.0.0.1:8080") == std::string::npos);
 }
 
 #ifdef _WIN32

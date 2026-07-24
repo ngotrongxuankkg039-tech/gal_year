@@ -30,6 +30,7 @@ struct MatchingConfig {
   unsigned freeMaxQueries{4};
   unsigned webMaxResults{10};
   unsigned webMaxQueries{1};
+  std::string searxngUrl{"http://127.0.0.1:8080"};
   std::vector<std::string> authoritativeDomains{
       "store.steampowered.com", "dlsite.com"};
   std::vector<std::string> trustedDomains{

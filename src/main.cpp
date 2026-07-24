@@ -46,7 +46,7 @@ void usage() {
       << "  gal-year sync bangumi [--archive path] [--max-lines N]\n"
       << "  gal-year sync all [--resume]\n"
       << "  gal-year analyze --input file.xlsx [--sheet 名称] --output result.xlsx "
-         "[--web-search free|hybrid|tavily] [--offline]\n"
+         "[--web-search free|hybrid|tavily] [--searxng-url URL] [--offline]\n"
       << "  gal-year review import --file reviewed.xlsx [--output final.xlsx]\n";
 }
 
@@ -105,6 +105,9 @@ int main(int argc, char** argv) {
                                                    : std::filesystem::path{});
     if (const auto mode = option(args, "--web-search")) {
       config.matching.webSearchMode = gal_year::parseWebSearchMode(*mode);
+    }
+    if (const auto url = option(args, "--searxng-url")) {
+      config.matching.searxngUrl = *url;
     }
     if (flag(args, "--offline")) config.matching.enableOnlineFallback = false;
 

@@ -69,6 +69,7 @@ AppConfig loadConfig(const std::filesystem::path& path) {
       config.matching.freeMaxQueries = it->value("free_max_queries", config.matching.freeMaxQueries);
       config.matching.webMaxResults = it->value("web_max_results", config.matching.webMaxResults);
       config.matching.webMaxQueries = it->value("web_max_queries", config.matching.webMaxQueries);
+      config.matching.searxngUrl = it->value("searxng_url", config.matching.searxngUrl);
       if (it->contains("authoritative_domains")) {
         config.matching.authoritativeDomains =
             it->at("authoritative_domains").get<std::vector<std::string>>();
@@ -99,6 +100,9 @@ AppConfig loadConfig(const std::filesystem::path& path) {
 #endif
   config.bangumiToken = env("BANGUMI_ACCESS_TOKEN");
   config.tavilyApiKey = env("TAVILY_API_KEY");
+  if (const auto value = env("SEARXNG_URL"); !value.empty()) {
+    config.matching.searxngUrl = value;
+  }
   if (const auto value = env("GAL_YEAR_DATA_DIR"); !value.empty()) config.dataDirectory = value;
   return config;
 }

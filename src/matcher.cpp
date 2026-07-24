@@ -227,6 +227,40 @@ std::string sparqlLiteral(std::string value) {
 
 }  // namespace
 
+std::vector<WebSearchResult> parseSearxngResponse(std::string_view query,
+                                                  std::string_view responseBody,
+                                                  std::size_t maxResults) {
+  const auto body = nlohmann::json::parse(responseBody);
+  if (!body.contains("results") || !body.at("results").is_array()) {
+    throw std::runtime_error("SearXNG 响应缺少 results 数组");
+  }
+
+  std::vector<WebSearchResult> results;
+  std::unordered_set<std::string> seenUrls;
+  for (const auto& item : body.at("results")) {
+    if (results.size() >= maxResults) break;
+    if (!item.is_object()) continue;
+    const auto url = item.contains("url") && item.at("url").is_string()
+                         ? item.at("url").get<std::string>()
+                         : std::string{};
+    if (url.empty() || !seenUrls.insert(url).second) continue;
+    const auto title = item.contains("title") && item.at("title").is_string()
+                           ? htmlToText(item.at("title").get<std::string>())
+                           : std::string{};
+    const auto snippet = item.contains("content") && item.at("content").is_string()
+                             ? htmlToText(item.at("content").get<std::string>())
+                             : std::string{};
+    if (title.empty() && snippet.empty()) continue;
+
+    // SearXNG combines scores from unlike engines, so only use result order for
+    // relevance. Trust and confirmation still come from the destination domain.
+    const auto rankScore = std::max(0.75, 0.95 - 0.01 * results.size());
+    results.push_back(
+        {std::string(query), std::move(url), title, snippet, rankScore});
+  }
+  return results;
+}
+
 std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
                                            const std::vector<Candidate>& localCandidates,
                                            const std::vector<WebSearchResult>& searchResults,
@@ -572,7 +606,37 @@ std::vector<Candidate> Matcher::freeEvidence(
     return evaluateWebEvidence(nomination, localCandidates, results, config_.matching, nullptr);
   };
 
-  if (mayQuery()) {
+  auto verified = verifiedNow();
+  if (verified.empty() && mayQuery() && !config_.matching.searxngUrl.empty() &&
+      !searxngDisabled_) {
+    ++providersQueried;
+    const auto& [characterHint, workHint] = hints.front();
+    const auto query = displayClean(characterHint + " " + workHint);
+    try {
+      const auto cacheKey = normalizeText(query);
+      auto cached = searxngCache_.find(cacheKey);
+      if (cached == searxngCache_.end()) {
+        auto endpoint = config_.matching.searxngUrl;
+        while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
+        if (!endpoint.ends_with("/search")) endpoint += "/search";
+        endpoint += "?q=" + urlEncode(query) +
+                    "&format=json&language=all&safesearch=0";
+        auto parsed = parseSearxngResponse(
+            query, http_->get(endpoint, {"Accept: application/json"}, 0).body,
+            config_.matching.webMaxResults);
+        cached = searxngCache_.emplace(cacheKey, std::move(parsed)).first;
+      }
+      for (const auto& result : cached->second) append(result);
+    } catch (const std::exception& error) {
+      failure("SearXNG", config_.matching.searxngUrl, error);
+      std::cerr << "警告：本机 SearXNG 不可用，后续条目跳过该来源："
+                << error.what() << "\n";
+      searxngDisabled_ = true;
+    }
+  }
+
+  verified = verifiedNow();
+  if (verified.empty() && mayQuery()) {
     ++providersQueried;
     try {
       for (std::size_t hintIndex = 0; hintIndex < std::min<std::size_t>(2, hints.size());
@@ -620,7 +684,7 @@ std::vector<Candidate> Matcher::freeEvidence(
     }
   }
 
-  auto verified = verifiedNow();
+  verified = verifiedNow();
   if (verified.empty() && mayQuery()) {
     ++providersQueried;
     try {

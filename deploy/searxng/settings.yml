@@ -1,0 +1,65 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - baidu
+      - 360search
+      - bing
+      - brave
+      - duckduckgo
+      - google
+      - mojeek
+      - mwmbl
+      - qwant
+      - sogou
+      - startpage
+      - yahoo
+      - yep
+      - wikipedia
+      - wikidata
+
+general:
+  instance_name: gal-year local search
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "6c7f5c44c93ad2766c540b98392c4c2ac1b57c8c38d61045f206296626b56e1e"
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false
+  image_proxy: false
+
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 8.0
+
+engines:
+  - name: 360search
+    disabled: false
+  - name: baidu
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: mwmbl
+    disabled: false
+  - name: sogou
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: yep
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: wikidata
+    disabled: false
+  - name: brave
+    disabled: true
+  - name: duckduckgo
+    disabled: true
+  - name: startpage
+    disabled: true

@@ -6,6 +6,8 @@
 #include "gal_year/models.hpp"
 
 #include <optional>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace gal_year {
@@ -21,6 +23,8 @@ class Matcher {
   std::optional<HttpClient> http_;
   bool tavilyDisabled_{};
   bool missingTavilyWarned_{};
+  bool searxngDisabled_{};
+  std::unordered_map<std::string, std::vector<WebSearchResult>> searxngCache_;
 
   std::vector<Candidate> localCandidates(const Nomination& nomination);
   std::vector<Candidate> onlineCandidates(const Nomination& nomination);
@@ -36,6 +40,10 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
                                            const std::vector<WebSearchResult>& searchResults,
                                            const MatchingConfig& config,
                                            std::vector<WebEvidence>* audit = nullptr);
+
+std::vector<WebSearchResult> parseSearxngResponse(std::string_view query,
+                                                  std::string_view responseBody,
+                                                  std::size_t maxResults);
 
 AnalysisResult finalizeAnalysis(std::vector<Resolution> resolutions,
                                 std::string fingerprint, std::string sheetName,

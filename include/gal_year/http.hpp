@@ -16,21 +16,22 @@ class HttpClient {
  public:
   explicit HttpClient(std::string userAgent);
   HttpResponse get(const std::string& url,
-                   const std::vector<std::string>& headers = {}, int retries = 4) const;
+                   const std::vector<std::string>& headers = {}, int retries = 4,
+                   long timeoutSeconds = 90, long connectTimeoutSeconds = 20) const;
   HttpResponse postJson(const std::string& url, const std::string& body,
-                        const std::vector<std::string>& headers = {}, int retries = 4) const;
+                        const std::vector<std::string>& headers = {}, int retries = 4,
+                        long timeoutSeconds = 90, long connectTimeoutSeconds = 20) const;
   void download(const std::string& url, const std::string& destination,
                 const std::vector<std::string>& headers = {}) const;
 
  private:
   std::string userAgent_;
 #ifdef _WIN32
-  mutable bool preferExternalGet_{};
-  mutable bool preferExternalJsonPost_{};
+  mutable bool preferExternalHttps_{};
 #endif
   HttpResponse request(const std::string& method, const std::string& url,
                        const std::string& body, const std::vector<std::string>& headers,
-                       int retries) const;
+                       int retries, long timeoutSeconds, long connectTimeoutSeconds) const;
 };
 
 }  // namespace gal_year

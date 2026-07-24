@@ -174,7 +174,9 @@ DWORD runCurlProcess(const std::filesystem::path& executable,
 
 bool runFallbackCurl(const std::string& url, const std::filesystem::path& destination,
                      const std::string& userAgent, bool boundedRequest,
-                     const std::vector<std::string>& headers = {}) {
+                     const std::vector<std::string>& headers = {},
+                     long timeoutSeconds = 90, long connectTimeoutSeconds = 20,
+                     int retries = 2) {
   const auto executable = fallbackCurlExecutable();
   if (!executable) return false;
   TemporaryFile headerFile;
@@ -186,13 +188,17 @@ bool runFallbackCurl(const std::string& url, const std::filesystem::path& destin
   writeBinaryFile(headerFile.path(), headerText);
   std::vector<std::wstring> arguments{
       executable->wstring(), L"--fail", L"--location", L"--show-error", L"--connect-timeout",
-      L"20", L"--retry", L"2", L"--speed-time", L"120", L"--speed-limit", L"1024",
+      std::to_wstring(connectTimeoutSeconds), L"--speed-time", L"120", L"--speed-limit", L"1024",
       L"--user-agent", utf8ToWide(userAgent), L"--header", L"@" + headerFile.path().wstring(),
       L"--output", destination.wstring()};
+  if (retries > 0) {
+    arguments.emplace_back(L"--retry");
+    arguments.push_back(std::to_wstring(retries));
+  }
   if (boundedRequest) {
     arguments.emplace_back(L"--silent");
     arguments.emplace_back(L"--max-time");
-    arguments.emplace_back(L"90");
+    arguments.push_back(std::to_wstring(timeoutSeconds));
   } else {
     arguments.emplace_back(L"--progress-bar");
   }
@@ -203,9 +209,12 @@ bool runFallbackCurl(const std::string& url, const std::filesystem::path& destin
 
 std::optional<std::string> runFallbackGet(const std::string& url,
                                           const std::vector<std::string>& headers,
-                                          const std::string& userAgent) {
+                                          const std::string& userAgent, int retries,
+                                          long timeoutSeconds,
+                                          long connectTimeoutSeconds) {
   TemporaryFile responseFile;
-  if (!runFallbackCurl(url, responseFile.path(), userAgent, true, headers)) {
+  if (!runFallbackCurl(url, responseFile.path(), userAgent, true, headers,
+                       timeoutSeconds, connectTimeoutSeconds, retries)) {
     return std::nullopt;
   }
   std::ifstream stream(responseFile.path(), std::ios::binary);
@@ -240,7 +249,9 @@ long readHttpStatus(const std::filesystem::path& path) {
 
 FallbackJsonResult runFallbackJsonPost(const std::string& url, const std::string& body,
                                        const std::vector<std::string>& headers,
-                                       const std::string& userAgent, int retries) {
+                                       const std::string& userAgent, int retries,
+                                       long timeoutSeconds,
+                                       long connectTimeoutSeconds) {
   const auto executable = fallbackCurlExecutable();
   if (!executable) return {};
 
@@ -258,7 +269,8 @@ FallbackJsonResult runFallbackJsonPost(const std::string& url, const std::string
 
   std::vector<std::wstring> arguments{
       executable->wstring(), L"--fail-with-body", L"--location", L"--show-error", L"--silent",
-      L"--connect-timeout", L"20", L"--max-time", L"90", L"--user-agent",
+      L"--connect-timeout", std::to_wstring(connectTimeoutSeconds), L"--max-time",
+      std::to_wstring(timeoutSeconds), L"--user-agent",
       utf8ToWide(userAgent), L"--request", L"POST", L"--header",
       L"@" + headerFile.path().wstring(), L"--data-binary",
       L"@" + requestFile.path().wstring(), L"--output", responseFile.path().wstring(),
@@ -289,43 +301,53 @@ FallbackJsonResult runFallbackJsonPost(const std::string& url, const std::string
 HttpClient::HttpClient(std::string userAgent) : userAgent_(std::move(userAgent)) {}
 
 HttpResponse HttpClient::get(const std::string& url, const std::vector<std::string>& headers,
-                             int retries) const {
-  return request("GET", url, {}, headers, retries);
+                             int retries, long timeoutSeconds,
+                             long connectTimeoutSeconds) const {
+  return request("GET", url, {}, headers, retries, timeoutSeconds,
+                 connectTimeoutSeconds);
 }
 
 HttpResponse HttpClient::postJson(const std::string& url, const std::string& body,
-                                  const std::vector<std::string>& headers, int retries) const {
+                                  const std::vector<std::string>& headers, int retries,
+                                  long timeoutSeconds, long connectTimeoutSeconds) const {
   auto merged = headers;
   merged.emplace_back("Content-Type: application/json");
-  return request("POST", url, body, merged, retries);
+  return request("POST", url, body, merged, retries, timeoutSeconds,
+                 connectTimeoutSeconds);
 }
 
 HttpResponse HttpClient::request(const std::string& method, const std::string& url,
                                  const std::string& body, const std::vector<std::string>& headers,
-                                 int retries) const {
+                                 int retries, long timeoutSeconds,
+                                 long connectTimeoutSeconds) const {
   validateHeaders(headers);
+  timeoutSeconds = (std::max)(1L, timeoutSeconds);
+  connectTimeoutSeconds = std::clamp(connectTimeoutSeconds, 1L, timeoutSeconds);
 #ifdef _WIN32
   bool externalAttempted = false;
   DWORD externalExitCode = 0;
   long externalStatus = 0;
-  if (method == "GET" && preferExternalGet_) {
+  if (method == "GET" && preferExternalHttps_ && url.starts_with("https://")) {
     externalAttempted = true;
-    if (const auto response = runFallbackGet(url, headers, userAgent_)) {
+    if (const auto response = runFallbackGet(url, headers, userAgent_, retries,
+                                             timeoutSeconds, connectTimeoutSeconds)) {
       return {200, *response, {}};
     }
-    preferExternalGet_ = false;
+    throw std::runtime_error("OpenSSL curl HTTPS GET failed: " + url);
   }
-  if (method == "POST" && preferExternalJsonPost_) {
-    const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries);
+  if (method == "POST" && preferExternalHttps_ && url.starts_with("https://")) {
+    const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries,
+                                              timeoutSeconds, connectTimeoutSeconds);
     externalAttempted = fallback.attempted;
     externalExitCode = fallback.exitCode;
     externalStatus = fallback.status;
     if (fallback.attempted && fallback.exitCode == 0 && fallback.status >= 200 &&
         fallback.status < 300) {
-      preferExternalGet_ = true;
       return {fallback.status, fallback.body, {}};
     }
-    preferExternalJsonPost_ = false;
+    throw std::runtime_error("OpenSSL curl HTTPS POST failed: " + url +
+                             " status=" + std::to_string(fallback.status) +
+                             " exit=" + std::to_string(fallback.exitCode));
   }
 #endif
   for (int attempt = 0; attempt <= retries; ++attempt) {
@@ -336,8 +358,8 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent_.c_str());
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 90L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connectTimeoutSeconds);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeString);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
@@ -357,14 +379,14 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
 #ifdef _WIN32
     if (method == "POST" && response.status == 0 && !externalAttempted) {
       std::cerr << "内置 TLS 连接失败，正在尝试 OpenSSL curl 后备...\n";
-      const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries);
+      const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries,
+                                                timeoutSeconds, connectTimeoutSeconds);
       externalAttempted = fallback.attempted;
       externalExitCode = fallback.exitCode;
       externalStatus = fallback.status;
       if (fallback.attempted && fallback.exitCode == 0 && fallback.status >= 200 &&
           fallback.status < 300) {
-        preferExternalGet_ = true;
-        preferExternalJsonPost_ = true;
+        preferExternalHttps_ = true;
         std::cerr << "OpenSSL curl 后备连接成功，后续 JSON POST 将直接使用该后端\n";
         return {fallback.status, fallback.body, {}};
       }
@@ -374,11 +396,11 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
 #ifdef _WIN32
       if (method == "GET") {
         std::cerr << "内置 TLS 连接失败，正在尝试 OpenSSL curl 后备...\n";
-        if (const auto fallback = runFallbackGet(url, headers, userAgent_)) {
+        if (const auto fallback = runFallbackGet(url, headers, userAgent_, retries,
+                                                 timeoutSeconds, connectTimeoutSeconds)) {
           response.body = *fallback;
           response.status = 200;
-          preferExternalGet_ = true;
-          preferExternalJsonPost_ = true;
+        preferExternalHttps_ = true;
           std::cerr << "OpenSSL curl 后备连接成功，后续 HTTPS 请求将直接使用该后端\n";
           return response;
         }

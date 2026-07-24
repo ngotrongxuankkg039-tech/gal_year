@@ -77,11 +77,11 @@ gal_year::AnalysisResult analyzeImported(gal_year::ImportedNominations imported,
   resolutions.reserve(imported.nominations.size());
   for (std::size_t index = 0; index < imported.nominations.size(); ++index) {
     resolutions.push_back(matcher.resolve(imported.nominations[index]));
-    if ((index + 1) % 25 == 0 || index + 1 == imported.nominations.size()) {
-      std::cout << "已解析 " << index + 1 << "/" << imported.nominations.size() << "\r" << std::flush;
+    if ((index + 1) % 5 == 0 || index + 1 == imported.nominations.size()) {
+      std::cout << "已解析 " << index + 1 << "/" << imported.nominations.size() << "\n"
+                << std::flush;
     }
   }
-  std::cout << "\n";
   return gal_year::finalizeAnalysis(std::move(resolutions), std::move(imported.fingerprint),
                                     std::move(imported.sheetName), imported.respondentCount,
                                     imported.nominations.size());

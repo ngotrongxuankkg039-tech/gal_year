@@ -28,6 +28,7 @@ struct MatchingConfig {
   double tavilyThreshold{0.70};
   WebSearchMode webSearchMode{WebSearchMode::Free};
   unsigned freeMaxQueries{4};
+  unsigned freeRequestTimeoutSeconds{12};
   unsigned webMaxResults{10};
   unsigned webMaxQueries{1};
   std::string searxngUrl{"http://127.0.0.1:8080"};

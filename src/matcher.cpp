@@ -465,6 +465,8 @@ std::vector<Candidate> Matcher::localCandidates(const Nomination& nomination) {
 std::vector<Candidate> Matcher::onlineCandidates(const Nomination& nomination) {
   std::vector<Candidate> candidates;
   if (!http_ || !config_.matching.enableOnlineFallback) return candidates;
+  const auto timeout = static_cast<long>(config_.matching.freeRequestTimeoutSeconds);
+  const auto connectTimeout = std::min(5L, timeout);
 
   std::vector<std::pair<std::string, std::string>> queries = candidateSplits(nomination.rawText);
   if (queries.empty()) queries.emplace_back(displayClean(nomination.rawText), std::string{});
@@ -481,7 +483,8 @@ std::vector<Candidate> Matcher::onlineCandidates(const Nomination& nomination) {
           {"results", 10},
       };
       const auto response = http_->postJson("https://api.vndb.org/kana/character",
-                                            request.dump(), {}, 1);
+                                            request.dump(), {}, 0, timeout,
+                                            connectTimeout);
       const auto body = nlohmann::json::parse(response.body);
       for (const auto& item : body.value("results", nlohmann::json::array())) {
         std::vector<std::string> characterNames;
@@ -593,6 +596,8 @@ std::vector<Candidate> Matcher::freeEvidence(
   std::vector<WebSearchResult> results;
   std::set<std::string> seenUrls;
   unsigned providersQueried = 0;
+  const auto timeout = static_cast<long>(config_.matching.freeRequestTimeoutSeconds);
+  const auto connectTimeout = std::min(5L, timeout);
   auto mayQuery = [&] { return providersQueried < config_.matching.freeMaxQueries; };
   auto append = [&](WebSearchResult result) {
     if (result.url.empty() || !seenUrls.insert(result.url).second) return;
@@ -622,7 +627,10 @@ std::vector<Candidate> Matcher::freeEvidence(
         endpoint += "?q=" + urlEncode(query) +
                     "&format=json&language=all&safesearch=0";
         auto parsed = parseSearxngResponse(
-            query, http_->get(endpoint, {"Accept: application/json"}, 0).body,
+            query,
+            http_->get(endpoint, {"Accept: application/json"}, 0, timeout,
+                       connectTimeout)
+                .body,
             config_.matching.webMaxResults);
         cached = searxngCache_.emplace(cacheKey, std::move(parsed)).first;
       }
@@ -646,7 +654,8 @@ std::vector<Candidate> Matcher::freeEvidence(
         nlohmann::json request{{"keyword", workHint},
                                {"filter", {{"type", nlohmann::json::array({4})}}}};
         const auto response = http_->postJson("https://api.bgm.tv/v0/search/subjects",
-                                              request.dump(), {}, 1);
+                                              request.dump(), {}, 0, timeout,
+                                              connectTimeout);
         const auto body = nlohmann::json::parse(response.body);
         std::size_t checked = 0;
         for (const auto& subject : body.value("data", nlohmann::json::array())) {
@@ -662,7 +671,7 @@ std::vector<Candidate> Matcher::freeEvidence(
           const auto characters = nlohmann::json::parse(
               http_->get("https://api.bgm.tv/v0/subjects/" + std::to_string(id) +
                              "/characters",
-                         {}, 1)
+                         {}, 0, timeout, connectTimeout)
                   .body);
           for (const auto& character : characters) {
             const auto characterName = character.value("name", "");
@@ -705,7 +714,9 @@ std::vector<Candidate> Matcher::freeEvidence(
         const auto endpoint = "https://query.wikidata.org/sparql?format=json&query=" +
                               urlEncode(sparql);
         const auto body = nlohmann::json::parse(
-            http_->get(endpoint, {"Accept: application/sparql-results+json"}, 1).body);
+            http_->get(endpoint, {"Accept: application/sparql-results+json"}, 0,
+                       timeout, connectTimeout)
+                .body);
         for (const auto& binding :
              body.value("results", nlohmann::json::object())
                  .value("bindings", nlohmann::json::array())) {
@@ -740,7 +751,8 @@ std::vector<Candidate> Matcher::freeEvidence(
       const auto query = characterHint + " \"" + workHint + "\"";
       const auto url = api + "?action=query&list=search&format=json&utf8=1&srlimit=5&srsearch=" +
                        urlEncode(query);
-      const auto body = nlohmann::json::parse(http_->get(url, {}, 1).body);
+      const auto body = nlohmann::json::parse(
+          http_->get(url, {}, 0, timeout, connectTimeout).body);
       for (const auto& item : body.value("query", nlohmann::json::object())
                                    .value("search", nlohmann::json::array())) {
         const auto title = item.value("title", "");

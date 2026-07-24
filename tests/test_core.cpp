@@ -211,6 +211,7 @@ TEST_CASE("free search is the default and configuration parses explicit modes") 
   MatchingConfig defaults;
   REQUIRE(defaults.webSearchMode == WebSearchMode::Free);
   REQUIRE(defaults.freeMaxQueries == 4);
+  REQUIRE(defaults.freeRequestTimeoutSeconds == 12);
   REQUIRE(defaults.webMaxQueries == 1);
   REQUIRE(defaults.webMaxResults == 10);
   REQUIRE(defaults.searxngUrl == "http://127.0.0.1:8080");
@@ -218,13 +219,15 @@ TEST_CASE("free search is the default and configuration parses explicit modes") 
   const auto path = std::filesystem::temp_directory_path() / "gal-year-search-mode.json";
   {
     std::ofstream stream(path, std::ios::binary);
-    stream << R"({"matching":{"web_search_mode":"hybrid","free_max_queries":3,"web_max_queries":1,)"
+    stream << R"({"matching":{"web_search_mode":"hybrid","free_max_queries":3,)"
+              R"("free_request_timeout_seconds":9,"web_max_queries":1,)"
               R"("searxng_url":"http://search.local:8888"}})";
   }
   const auto parsed = loadConfig(path);
   std::filesystem::remove(path);
   REQUIRE(parsed.matching.webSearchMode == WebSearchMode::Hybrid);
   REQUIRE(parsed.matching.freeMaxQueries == 3);
+  REQUIRE(parsed.matching.freeRequestTimeoutSeconds == 9);
   REQUIRE(parsed.matching.searxngUrl == "http://search.local:8888");
   REQUIRE_THROWS(parseWebSearchMode("paid-by-accident"));
 }

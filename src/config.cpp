@@ -67,6 +67,9 @@ AppConfig loadConfig(const std::filesystem::path& path) {
           parseWebSearchMode(it->value("web_search_mode",
                                        std::string(toString(config.matching.webSearchMode))));
       config.matching.freeMaxQueries = it->value("free_max_queries", config.matching.freeMaxQueries);
+      config.matching.freeRequestTimeoutSeconds =
+          it->value("free_request_timeout_seconds",
+                    config.matching.freeRequestTimeoutSeconds);
       config.matching.webMaxResults = it->value("web_max_results", config.matching.webMaxResults);
       config.matching.webMaxQueries = it->value("web_max_queries", config.matching.webMaxQueries);
       config.matching.searxngUrl = it->value("searxng_url", config.matching.searxngUrl);

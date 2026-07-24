@@ -14,6 +14,7 @@
     "tavily_threshold": 0.70,
     "web_search_mode": "free",
     "free_max_queries": 4,
+    "free_request_timeout_seconds": 12,
     "web_max_queries": 1,
     "web_max_results": 10,
     "searxng_url": "http://127.0.0.1:8080",

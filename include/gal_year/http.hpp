@@ -25,6 +25,7 @@ class HttpClient {
  private:
   std::string userAgent_;
 #ifdef _WIN32
+  mutable bool preferExternalGet_{};
   mutable bool preferExternalJsonPost_{};
 #endif
   HttpResponse request(const std::string& method, const std::string& url,

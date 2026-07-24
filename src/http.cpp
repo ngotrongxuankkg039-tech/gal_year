@@ -173,13 +173,22 @@ DWORD runCurlProcess(const std::filesystem::path& executable,
 }
 
 bool runFallbackCurl(const std::string& url, const std::filesystem::path& destination,
-                     const std::string& userAgent, bool boundedRequest) {
+                     const std::string& userAgent, bool boundedRequest,
+                     const std::vector<std::string>& headers = {}) {
   const auto executable = fallbackCurlExecutable();
   if (!executable) return false;
+  TemporaryFile headerFile;
+  std::string headerText;
+  for (const auto& header : headers) {
+    headerText += header;
+    headerText.push_back('\n');
+  }
+  writeBinaryFile(headerFile.path(), headerText);
   std::vector<std::wstring> arguments{
       executable->wstring(), L"--fail", L"--location", L"--show-error", L"--connect-timeout",
       L"20", L"--retry", L"2", L"--speed-time", L"120", L"--speed-limit", L"1024",
-      L"--user-agent", utf8ToWide(userAgent), L"--output", destination.wstring()};
+      L"--user-agent", utf8ToWide(userAgent), L"--header", L"@" + headerFile.path().wstring(),
+      L"--output", destination.wstring()};
   if (boundedRequest) {
     arguments.emplace_back(L"--silent");
     arguments.emplace_back(L"--max-time");
@@ -190,6 +199,19 @@ bool runFallbackCurl(const std::string& url, const std::filesystem::path& destin
   arguments.push_back(utf8ToWide(url));
 
   return runCurlProcess(*executable, arguments) == 0;
+}
+
+std::optional<std::string> runFallbackGet(const std::string& url,
+                                          const std::vector<std::string>& headers,
+                                          const std::string& userAgent) {
+  TemporaryFile responseFile;
+  if (!runFallbackCurl(url, responseFile.path(), userAgent, true, headers)) {
+    return std::nullopt;
+  }
+  std::ifstream stream(responseFile.path(), std::ios::binary);
+  if (!stream) throw std::runtime_error("无法读取外部 curl GET 响应");
+  return std::string(std::istreambuf_iterator<char>(stream),
+                     std::istreambuf_iterator<char>());
 }
 
 struct FallbackJsonResult {
@@ -286,6 +308,13 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
   bool externalAttempted = false;
   DWORD externalExitCode = 0;
   long externalStatus = 0;
+  if (method == "GET" && preferExternalGet_) {
+    externalAttempted = true;
+    if (const auto response = runFallbackGet(url, headers, userAgent_)) {
+      return {200, *response, {}};
+    }
+    preferExternalGet_ = false;
+  }
   if (method == "POST" && preferExternalJsonPost_) {
     const auto fallback = runFallbackJsonPost(url, body, headers, userAgent_, retries);
     externalAttempted = fallback.attempted;
@@ -293,6 +322,7 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
     externalStatus = fallback.status;
     if (fallback.attempted && fallback.exitCode == 0 && fallback.status >= 200 &&
         fallback.status < 300) {
+      preferExternalGet_ = true;
       return {fallback.status, fallback.body, {}};
     }
     preferExternalJsonPost_ = false;
@@ -333,6 +363,7 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
       externalStatus = fallback.status;
       if (fallback.attempted && fallback.exitCode == 0 && fallback.status >= 200 &&
           fallback.status < 300) {
+        preferExternalGet_ = true;
         preferExternalJsonPost_ = true;
         std::cerr << "OpenSSL curl 后备连接成功，后续 JSON POST 将直接使用该后端\n";
         return {fallback.status, fallback.body, {}};
@@ -341,21 +372,16 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& u
 #endif
     if (attempt == retries || (response.status > 0 && response.status != 429 && response.status < 500)) {
 #ifdef _WIN32
-      if (method == "GET" && headers.empty()) {
-        const auto temporary = std::filesystem::temp_directory_path() /
-                               ("gal-year-http-" + std::to_string(GetCurrentProcessId()) + ".tmp");
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
+      if (method == "GET") {
         std::cerr << "内置 TLS 连接失败，正在尝试 OpenSSL curl 后备...\n";
-        if (runFallbackCurl(url, temporary, userAgent_, true)) {
-          std::ifstream stream(temporary, std::ios::binary);
-          response.body.assign(std::istreambuf_iterator<char>(stream),
-                               std::istreambuf_iterator<char>());
-          std::filesystem::remove(temporary, ignored);
+        if (const auto fallback = runFallbackGet(url, headers, userAgent_)) {
+          response.body = *fallback;
           response.status = 200;
+          preferExternalGet_ = true;
+          preferExternalJsonPost_ = true;
+          std::cerr << "OpenSSL curl 后备连接成功，后续 HTTPS 请求将直接使用该后端\n";
           return response;
         }
-        std::filesystem::remove(temporary, ignored);
       }
 #endif
       std::string fallbackDetail;
@@ -410,7 +436,7 @@ void HttpClient::download(const std::string& url, const std::string& destination
     std::filesystem::remove(temporary);
 #ifdef _WIN32
     std::cerr << "内置 TLS 下载失败，正在尝试 OpenSSL curl 后备...\n";
-    if (runFallbackCurl(url, temporary, userAgent_, false)) {
+    if (runFallbackCurl(url, temporary, userAgent_, false, headers)) {
       std::filesystem::rename(temporary, destination);
       return;
     }

@@ -24,6 +24,8 @@ class Matcher {
 
   std::vector<Candidate> localCandidates(const Nomination& nomination);
   std::vector<Candidate> onlineCandidates(const Nomination& nomination);
+  std::vector<Candidate> freeEvidence(const Nomination& nomination,
+                                      const std::vector<Candidate>& localCandidates);
   std::vector<Candidate> tavilyEvidence(const Nomination& nomination,
                                         const std::vector<Candidate>& localCandidates);
   Resolution choose(const Nomination& nomination, std::vector<Candidate> candidates);

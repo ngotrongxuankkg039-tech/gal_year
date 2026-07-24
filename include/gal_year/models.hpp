@@ -8,7 +8,7 @@
 namespace gal_year {
 
 enum class ResolutionStatus { Confirmed, Ambiguous, Unresolved, Ignored };
-enum class EvidenceGrade { None, SingleTrusted, TrustedConsensus, Authoritative };
+enum class EvidenceGrade { None, SingleTrusted, OpenConsensus, TrustedConsensus, Authoritative };
 
 struct Nomination {
   std::string workbookFingerprint;
@@ -117,6 +117,7 @@ inline std::string_view toString(EvidenceGrade grade) {
   switch (grade) {
     case EvidenceGrade::None: return "none";
     case EvidenceGrade::SingleTrusted: return "single_trusted";
+    case EvidenceGrade::OpenConsensus: return "open_consensus";
     case EvidenceGrade::TrustedConsensus: return "trusted_consensus";
     case EvidenceGrade::Authoritative: return "authoritative";
   }

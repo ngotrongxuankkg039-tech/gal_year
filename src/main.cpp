@@ -45,7 +45,8 @@ void usage() {
       << "  gal-year sync vndb [--resume] [--max-pages N]\n"
       << "  gal-year sync bangumi [--archive path] [--max-lines N]\n"
       << "  gal-year sync all [--resume]\n"
-      << "  gal-year analyze --input file.xlsx [--sheet 名称] --output result.xlsx [--offline]\n"
+      << "  gal-year analyze --input file.xlsx [--sheet 名称] --output result.xlsx "
+         "[--web-search free|hybrid|tavily] [--offline]\n"
       << "  gal-year review import --file reviewed.xlsx [--output final.xlsx]\n";
 }
 
@@ -102,6 +103,9 @@ int main(int argc, char** argv) {
     const auto configPath = option(args, "--config");
     auto config = gal_year::loadConfig(configPath ? std::filesystem::path(*configPath)
                                                    : std::filesystem::path{});
+    if (const auto mode = option(args, "--web-search")) {
+      config.matching.webSearchMode = gal_year::parseWebSearchMode(*mode);
+    }
     if (flag(args, "--offline")) config.matching.enableOnlineFallback = false;
 
     if (args.size() >= 2 && args[0] == "db" && args[1] == "init") {

@@ -104,6 +104,39 @@ TEST_CASE("web evidence uses authority and independent source consensus") {
     REQUIRE(candidates.empty());
   }
 
+  SECTION("one trusted family plus one open-web family confirms") {
+    const auto candidates = evaluateWebEvidence(
+        nomination, {local},
+        {result("trusted-a.example", "角色A 是游戏A中的角色"),
+         result("independent.example.net", "角色A is a character in 游戏A")},
+        config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::TrustedConsensus);
+  }
+
+  SECTION("three open-web families confirm but two do not") {
+    const std::vector<WebSearchResult> two{
+        result("source-a.example", "角色A 是游戏A中的角色"),
+        result("source-b.example", "角色A is a character in 游戏A")};
+    REQUIRE(evaluateWebEvidence(nomination, {local}, two, config).empty());
+    auto three = two;
+    three.push_back(result("source-c.example", "游戏A character 角色A"));
+    const auto candidates = evaluateWebEvidence(nomination, {local}, three, config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::OpenConsensus);
+  }
+
+  SECTION("subdomains are one family and blocked sources never confirm") {
+    config.blockedDomains = {"video.example.com"};
+    REQUIRE(evaluateWebEvidence(
+                nomination, {local},
+                {result("a.example.com", "角色A 是游戏A中的角色"),
+                 result("b.example.com", "角色A is a character in 游戏A"),
+                 result("video.example.com", "游戏A character 角色A")},
+                config)
+                .empty());
+  }
+
   SECTION("low relevance and incomplete fields stay unconfirmed") {
     REQUIRE(evaluateWebEvidence(
                 nomination, {local},
@@ -154,6 +187,43 @@ TEST_CASE("web-only candidates require a complete and consistent release triple"
                 {result("official.example", "角色A 游戏A 2018 周年纪念")}, config)
                 .empty());
   }
+
+  SECTION("a web-only supplement can be created beside a noisy local candidate") {
+    Candidate noisy;
+    noisy.candidateId = "wrong-local";
+    noisy.source = "bangumi";
+    noisy.characterName = "错误角色";
+    noisy.workTitle = "错误作品";
+    noisy.earliestYear = 2020;
+    noisy.score = 0.87;
+    const auto candidates = evaluateWebEvidence(
+        nomination, {noisy},
+        {result("trusted-a.example", "角色A 登场于游戏A，2018 年发售"),
+         result("trusted-b.example", "角色A is a character in 游戏A, released in 2018")},
+        config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().source == "web-verified");
+    REQUIRE(candidates.front().earliestYear == 2018);
+  }
+}
+
+TEST_CASE("free search is the default and configuration parses explicit modes") {
+  MatchingConfig defaults;
+  REQUIRE(defaults.webSearchMode == WebSearchMode::Free);
+  REQUIRE(defaults.freeMaxQueries == 4);
+  REQUIRE(defaults.webMaxQueries == 1);
+  REQUIRE(defaults.webMaxResults == 10);
+
+  const auto path = std::filesystem::temp_directory_path() / "gal-year-search-mode.json";
+  {
+    std::ofstream stream(path, std::ios::binary);
+    stream << R"({"matching":{"web_search_mode":"hybrid","free_max_queries":3,"web_max_queries":1}})";
+  }
+  const auto parsed = loadConfig(path);
+  std::filesystem::remove(path);
+  REQUIRE(parsed.matching.webSearchMode == WebSearchMode::Hybrid);
+  REQUIRE(parsed.matching.freeMaxQueries == 3);
+  REQUIRE_THROWS(parseWebSearchMode("paid-by-accident"));
 }
 
 #ifdef _WIN32
@@ -199,6 +269,32 @@ TEST_CASE("JSON POST fallback keeps secrets out of command line and cleans tempo
   REQUIRE_THROWS_AS(client.postJson("https://127.0.0.1:1/test", "{}",
                                     {"X-Test: safe\r\nInjected: value"}, 0),
                     std::invalid_argument);
+  std::filesystem::remove(firstRecord);
+  std::filesystem::remove(secondRecord);
+}
+
+TEST_CASE("GET fallback is reused after the first Schannel failure") {
+  const auto firstRecord = std::filesystem::temp_directory_path() / "gal-year-fake-get-1.txt";
+  const auto secondRecord = std::filesystem::temp_directory_path() / "gal-year-fake-get-2.txt";
+  std::filesystem::remove(firstRecord);
+  std::filesystem::remove(secondRecord);
+  ScopedEnvironment curl("GAL_YEAR_CURL", GAL_YEAR_FAKE_CURL_PATH);
+  ScopedEnvironment record("GAL_YEAR_FAKE_CURL_RECORD", firstRecord.string());
+
+  HttpClient client("gal-year-test");
+  const auto first = client.get("https://127.0.0.1:1/free-source", {"Accept: application/json"}, 0);
+  REQUIRE(first.body == R"({"fake_get":true})");
+  REQUIRE(readTestFile(firstRecord).find("arg=Accept: application/json") == std::string::npos);
+  const auto firstHeader = recordValue(readTestFile(firstRecord), "header_path");
+  REQUIRE_FALSE(firstHeader.empty());
+  REQUIRE_FALSE(std::filesystem::exists(firstHeader));
+
+  _putenv_s("GAL_YEAR_FAKE_CURL_RECORD", secondRecord.string().c_str());
+  const auto second = client.get("https://127.0.0.1:1/next-source", {}, 0);
+  REQUIRE(second.body == R"({"fake_get":true})");
+  REQUIRE(std::filesystem::exists(secondRecord));
+  REQUIRE_FALSE(std::filesystem::exists(recordValue(readTestFile(secondRecord), "header_path")));
+
   std::filesystem::remove(firstRecord);
   std::filesystem::remove(secondRecord);
 }

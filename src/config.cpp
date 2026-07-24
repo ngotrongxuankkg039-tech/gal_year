@@ -1,6 +1,8 @@
 #include "gal_year/config.hpp"
 
 #include <cstdlib>
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -25,6 +27,26 @@ unsigned envUnsigned(const char* name, unsigned fallback) {
 
 }  // namespace
 
+WebSearchMode parseWebSearchMode(std::string_view value) {
+  std::string normalized(value);
+  std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  if (normalized == "free") return WebSearchMode::Free;
+  if (normalized == "hybrid") return WebSearchMode::Hybrid;
+  if (normalized == "tavily") return WebSearchMode::Tavily;
+  throw std::runtime_error("无效的网页搜索模式: " + normalized +
+                           "（应为 free、hybrid 或 tavily）");
+}
+
+std::string_view toString(WebSearchMode mode) {
+  switch (mode) {
+    case WebSearchMode::Free: return "free";
+    case WebSearchMode::Hybrid: return "hybrid";
+    case WebSearchMode::Tavily: return "tavily";
+  }
+  return "free";
+}
+
 AppConfig loadConfig(const std::filesystem::path& path) {
   AppConfig config;
   if (!path.empty()) {
@@ -41,6 +63,10 @@ AppConfig loadConfig(const std::filesystem::path& path) {
       config.matching.confirmThreshold = it->value("confirm_threshold", config.matching.confirmThreshold);
       config.matching.minimumGap = it->value("minimum_gap", config.matching.minimumGap);
       config.matching.tavilyThreshold = it->value("tavily_threshold", config.matching.tavilyThreshold);
+      config.matching.webSearchMode =
+          parseWebSearchMode(it->value("web_search_mode",
+                                       std::string(toString(config.matching.webSearchMode))));
+      config.matching.freeMaxQueries = it->value("free_max_queries", config.matching.freeMaxQueries);
       config.matching.webMaxResults = it->value("web_max_results", config.matching.webMaxResults);
       config.matching.webMaxQueries = it->value("web_max_queries", config.matching.webMaxQueries);
       if (it->contains("authoritative_domains")) {
@@ -49,6 +75,9 @@ AppConfig loadConfig(const std::filesystem::path& path) {
       }
       if (it->contains("trusted_domains")) {
         config.matching.trustedDomains = it->at("trusted_domains").get<std::vector<std::string>>();
+      }
+      if (it->contains("blocked_domains")) {
+        config.matching.blockedDomains = it->at("blocked_domains").get<std::vector<std::string>>();
       }
     }
     if (const auto it = root.find("bangumi"); it != root.end()) {

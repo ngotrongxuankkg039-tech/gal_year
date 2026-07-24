@@ -12,8 +12,10 @@
     "confirm_threshold": 0.90,
     "minimum_gap": 0.08,
     "tavily_threshold": 0.70,
-    "web_max_queries": 6,
-    "web_max_results": 20,
+    "web_search_mode": "free",
+    "free_max_queries": 4,
+    "web_max_queries": 1,
+    "web_max_results": 10,
     "authoritative_domains": [
       "store.steampowered.com",
       "dlsite.com"
@@ -23,7 +25,27 @@
       "bangumi.tv",
       "bgm.tv",
       "store.steampowered.com",
-      "dlsite.com"
+      "dlsite.com",
+      "wikipedia.org",
+      "wikidata.org",
+      "moegirl.org.cn",
+      "fandom.com",
+      "getchu.com",
+      "erogamescape.dyndns.org",
+      "steamdb.info"
+    ],
+    "blocked_domains": [
+      "youtube.com",
+      "youtu.be",
+      "bilibili.com",
+      "reddit.com",
+      "tieba.baidu.com",
+      "weibo.com",
+      "twitter.com",
+      "x.com",
+      "facebook.com",
+      "tiktok.com",
+      "discord.com"
     ]
   }
 }

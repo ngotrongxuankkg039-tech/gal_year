@@ -12,12 +12,11 @@
     "confirm_threshold": 0.90,
     "minimum_gap": 0.08,
     "tavily_threshold": 0.70,
-    "web_search_mode": "free",
+    "web_search_mode": "hybrid",
     "free_max_queries": 4,
     "free_request_timeout_seconds": 12,
     "web_max_queries": 1,
     "web_max_results": 10,
-    "searxng_url": "http://127.0.0.1:8080",
     "authoritative_domains": [
       "store.steampowered.com",
       "dlsite.com"

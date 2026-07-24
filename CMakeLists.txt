@@ -33,26 +33,30 @@ if(GAL_YEAR_FETCH_DEPS)
   FetchContent_Declare(libxlsxwriter
     GIT_REPOSITORY https://github.com/jmcnamara/libxlsxwriter.git
     GIT_TAG v1.2.4
-    GIT_SHALLOW TRUE)
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES "")
 
   set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
   FetchContent_Declare(zlib
     GIT_REPOSITORY https://github.com/madler/zlib.git
     GIT_TAG v1.3.1
-    GIT_SHALLOW TRUE)
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES "")
 
   set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(nlohmann_json
     GIT_REPOSITORY https://github.com/nlohmann/json.git
     GIT_TAG v3.12.0
-    GIT_SHALLOW TRUE)
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES "")
 
   set(UTF8PROC_INSTALL OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(utf8proc
     GIT_REPOSITORY https://github.com/JuliaStrings/utf8proc.git
     GIT_TAG v2.10.0
-    GIT_SHALLOW TRUE)
+    GIT_SHALLOW TRUE
+    GIT_SUBMODULES "")
 
   if(MSVC)
     set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
@@ -76,7 +80,8 @@ if(GAL_YEAR_FETCH_DEPS)
     FetchContent_Declare(curl
       GIT_REPOSITORY https://github.com/curl/curl.git
       GIT_TAG curl-8_21_0
-      GIT_SHALLOW TRUE)
+      GIT_SHALLOW TRUE
+      GIT_SUBMODULES "")
   endif()
 
   FetchContent_MakeAvailable(openxlsx zlib)
@@ -133,7 +138,7 @@ else()
   message(FATAL_ERROR "utf8proc target was not created")
 endif()
 
-add_library(gal_year_core
+add_library(gal_year_core STATIC
   src/config.cpp
   src/database.cpp
   src/http.cpp
@@ -169,6 +174,13 @@ endif()
 
 add_executable(gal-year src/main.cpp)
 target_link_libraries(gal-year PRIVATE gal_year_core)
+if(WIN32)
+  add_custom_command(TARGET gal-year POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_RUNTIME_DLLS:gal-year>
+      $<TARGET_FILE_DIR:gal-year>
+    COMMAND_EXPAND_LISTS)
+endif()
 
 if(MSVC AND GAL_YEAR_ENABLE_MYSQL AND MYSQL_CONCPP_RUNTIME_LIBRARY_DIR)
   add_custom_command(TARGET gal-year POST_BUILD
@@ -188,6 +200,13 @@ if(GAL_YEAR_BUILD_TESTS)
   enable_testing()
   add_executable(gal_year_tests tests/test_core.cpp)
   target_link_libraries(gal_year_tests PRIVATE gal_year_core Catch2::Catch2WithMain)
+  if(WIN32)
+    add_custom_command(TARGET gal_year_tests POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_RUNTIME_DLLS:gal_year_tests>
+        $<TARGET_FILE_DIR:gal_year_tests>
+      COMMAND_EXPAND_LISTS)
+  endif()
   if(WIN32)
     add_executable(gal_year_fake_curl tests/fake_curl.cpp)
     target_compile_definitions(gal_year_tests PRIVATE

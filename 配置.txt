@@ -1,5 +1,5 @@
 $env:MYSQL_USER="root"
 $env:MYSQL_PASSWORD="root"
 $env:MYSQL_DATABASE="gal_character_year"
-$env:TAVILY_API_KEY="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"
-build-ninja/gal-year.exe analyze --web-search free --input "C:\Users\xuyug\Documents\南北林联合萌战提名（收集结果）.xlsx" --output "C:\Users\xuyug\Documents\分析结果-全网增强.xlsx"
+$env:TAVILY_API_KEY="your-tavily-api-key"
+build-ninja/gal-year.exe analyze --web-search hybrid --input "C:\Users\xuyug\Documents\南北林联合萌战提名（收集结果）.xlsx" --output "C:\Users\xuyug\Documents\分析结果-全网增强.xlsx"

@@ -207,59 +207,91 @@ TEST_CASE("web-only candidates require a complete and consistent release triple"
   }
 }
 
-TEST_CASE("free search is the default and configuration parses explicit modes") {
+TEST_CASE("hybrid Tavily fallback is the default and configuration parses explicit modes") {
   MatchingConfig defaults;
-  REQUIRE(defaults.webSearchMode == WebSearchMode::Free);
+  REQUIRE(defaults.webSearchMode == WebSearchMode::Hybrid);
   REQUIRE(defaults.freeMaxQueries == 4);
   REQUIRE(defaults.freeRequestTimeoutSeconds == 12);
   REQUIRE(defaults.webMaxQueries == 1);
   REQUIRE(defaults.webMaxResults == 10);
-  REQUIRE(defaults.searxngUrl == "http://127.0.0.1:8080");
 
   const auto path = std::filesystem::temp_directory_path() / "gal-year-search-mode.json";
   {
     std::ofstream stream(path, std::ios::binary);
     stream << R"({"matching":{"web_search_mode":"hybrid","free_max_queries":3,)"
-              R"("free_request_timeout_seconds":9,"web_max_queries":1,)"
-              R"("searxng_url":"http://search.local:8888"}})";
+              R"("free_request_timeout_seconds":9,"web_max_queries":1}})";
   }
   const auto parsed = loadConfig(path);
   std::filesystem::remove(path);
   REQUIRE(parsed.matching.webSearchMode == WebSearchMode::Hybrid);
   REQUIRE(parsed.matching.freeMaxQueries == 3);
   REQUIRE(parsed.matching.freeRequestTimeoutSeconds == 9);
-  REQUIRE(parsed.matching.searxngUrl == "http://search.local:8888");
   REQUIRE_THROWS(parseWebSearchMode("paid-by-accident"));
 }
 
-TEST_CASE("SearXNG JSON results are bounded and deduplicated") {
-  const auto body = R"({
-    "results": [
-      {"url":"https://official.example/character","title":"角色A - 游戏A","content":"角色A 是游戏A中的角色"},
-      {"url":"https://official.example/character","title":"重复结果","content":"duplicate"},
-      {"url":"https://trusted.example/page","title":"游戏A 角色 角色A","content":"released in 2018"},
-      {"url":"","title":"无地址","content":"ignored"}
-    ]
-  })";
-  const auto results = parseSearxngResponse("角色A 游戏A", body, 2);
-  REQUIRE(results.size() == 2);
-  REQUIRE(results[0].query == "角色A 游戏A");
-  REQUIRE(results[0].url == "https://official.example/character");
-  REQUIRE(results[0].score > results[1].score);
-  REQUIRE(results[1].url == "https://trusted.example/page");
-  REQUIRE_THROWS(parseSearxngResponse("query", R"({"answers":[]})", 10));
-}
+TEST_CASE("stable base-library pair hits are promoted conservatively") {
+  MatchingConfig config;
+  Nomination nomination;
+  nomination.rawText = "千恋万花 朝武芳乃";
+  nomination.normalizedText = normalizeText(nomination.rawText);
 
-TEST_CASE("local SearXNG endpoint returns destination pages", "[.network]") {
-  HttpClient client("gal-year-test/0.1.0");
-  const auto response = client.get(
-      "http://127.0.0.1:8080/search?q=Fate%20stay%20night%20Saber&format=json&language=all&"
-      "safesearch=0",
-      {"Accept: application/json"}, 0);
-  const auto results = parseSearxngResponse("Fate stay night Saber", response.body, 10);
-  REQUIRE_FALSE(results.empty());
-  REQUIRE(results.front().url.starts_with("http"));
-  REQUIRE(results.front().url.find("127.0.0.1:8080") == std::string::npos);
+  Candidate yoshino;
+  yoshino.candidateId = "bangumi-yoshino";
+  yoshino.source = "bangumi";
+  yoshino.characterName = "朝武芳乃";
+  yoshino.workTitle = "千恋＊万花";
+  yoshino.earliestYear = 2016;
+  yoshino.score = 0.88;
+
+  Candidate noisy;
+  noisy.candidateId = "bangumi-noisy";
+  noisy.source = "bangumi";
+  noisy.characterName = "朝武芳乃";
+  noisy.workTitle = "別の作品";
+  noisy.earliestYear = 2018;
+  noisy.score = 0.88;
+
+  SECTION("a unique complete base-library character-work hit is promoted") {
+    std::vector<Candidate> candidates{yoshino, noisy};
+    applyStableBaseConfirmations(nomination, candidates, config);
+    const auto found = std::find_if(candidates.begin(), candidates.end(), [](const Candidate& item) {
+      return item.candidateId == "bangumi-yoshino";
+    });
+    REQUIRE(found != candidates.end());
+    REQUIRE(found->score >= config.confirmThreshold);
+    REQUIRE(found->reason == "基础库唯一角色-作品强命中确认");
+  }
+
+  SECTION("multiple strong base hits are not promoted") {
+    auto duplicate = yoshino;
+    duplicate.candidateId = "vndb-yoshino";
+    duplicate.source = "vndb";
+    std::vector<Candidate> candidates{yoshino, duplicate};
+    applyStableBaseConfirmations(nomination, candidates, config);
+    REQUIRE(candidates[0].score == 0.88);
+    REQUIRE(candidates[1].score == 0.88);
+  }
+
+  SECTION("missing year or web-only candidates are not promoted") {
+    auto missingYear = yoshino;
+    missingYear.earliestYear.reset();
+    auto web = yoshino;
+    web.candidateId = "web-yoshino";
+    web.source = "web";
+    std::vector<Candidate> candidates{missingYear, web};
+    applyStableBaseConfirmations(nomination, candidates, config);
+    REQUIRE(candidates[0].score == 0.88);
+    REQUIRE(candidates[1].score == 0.88);
+  }
+
+  SECTION("one-character hints are too weak to promote") {
+    nomination.rawText = "作品A 凛";
+    yoshino.characterName = "凛";
+    yoshino.workTitle = "作品A";
+    std::vector<Candidate> candidates{yoshino};
+    applyStableBaseConfirmations(nomination, candidates, config);
+    REQUIRE(candidates.front().score == 0.88);
+  }
 }
 
 #ifdef _WIN32

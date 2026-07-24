@@ -150,6 +150,57 @@ bool containsNormalized(const std::string& haystack, const std::string& needle) 
   return !needle.empty() && haystack.find(needle) != std::string::npos;
 }
 
+std::string compactMatchText(const std::string& value) {
+  const auto text = normalizeText(value);
+  std::string compact;
+  compact.reserve(text.size());
+  for (const unsigned char ch : text) {
+    if (ch < 0x80) {
+      if (std::isalnum(ch)) compact.push_back(static_cast<char>(ch));
+    } else {
+      compact.push_back(static_cast<char>(ch));
+    }
+  }
+  return compact;
+}
+
+bool meaningfulHint(const std::string& value) {
+  const auto text = compactMatchText(value);
+  std::size_t count = 0;
+  for (std::size_t index = 0; index < text.size(); ++index) {
+    const unsigned char ch = static_cast<unsigned char>(text[index]);
+    if (ch < 0x80 || (ch & 0xc0) != 0x80) ++count;
+  }
+  return count >= 2;
+}
+
+bool strongNameMatch(const std::string& candidate, const std::string& hint) {
+  const auto candidateText = normalizeText(candidate);
+  const auto hintText = normalizeText(hint);
+  if (candidateText.empty() || hintText.empty()) return false;
+  if (hintText.size() < 2 || candidateText.size() < 2) return false;
+  const auto candidateCompact = compactMatchText(candidate);
+  const auto hintCompact = compactMatchText(hint);
+  return candidateText == hintText || candidateText.find(hintText) != std::string::npos ||
+         hintText.find(candidateText) != std::string::npos ||
+         (!candidateCompact.empty() && !hintCompact.empty() &&
+          (candidateCompact == hintCompact ||
+           candidateCompact.find(hintCompact) != std::string::npos ||
+           hintCompact.find(candidateCompact) != std::string::npos));
+}
+
+bool strongBaseCandidate(const Candidate& candidate, const std::string& characterHint,
+                         const std::string& workHint) {
+  if (candidate.source != "bangumi" && candidate.source != "vndb" &&
+      candidate.source != "vndb-live") {
+    return false;
+  }
+  return candidate.earliestYear && !candidate.characterName.empty() &&
+         !candidate.workTitle.empty() && meaningfulHint(characterHint) &&
+         meaningfulHint(workHint) && strongNameMatch(candidate.characterName, characterHint) &&
+         strongNameMatch(candidate.workTitle, workHint);
+}
+
 bool containsExplicitRelation(const std::string& text, const std::string& character,
                               const std::string& work) {
   if (!containsNormalized(text, character) || !containsNormalized(text, work)) return false;
@@ -226,40 +277,6 @@ std::string sparqlLiteral(std::string value) {
 }
 
 }  // namespace
-
-std::vector<WebSearchResult> parseSearxngResponse(std::string_view query,
-                                                  std::string_view responseBody,
-                                                  std::size_t maxResults) {
-  const auto body = nlohmann::json::parse(responseBody);
-  if (!body.contains("results") || !body.at("results").is_array()) {
-    throw std::runtime_error("SearXNG 响应缺少 results 数组");
-  }
-
-  std::vector<WebSearchResult> results;
-  std::unordered_set<std::string> seenUrls;
-  for (const auto& item : body.at("results")) {
-    if (results.size() >= maxResults) break;
-    if (!item.is_object()) continue;
-    const auto url = item.contains("url") && item.at("url").is_string()
-                         ? item.at("url").get<std::string>()
-                         : std::string{};
-    if (url.empty() || !seenUrls.insert(url).second) continue;
-    const auto title = item.contains("title") && item.at("title").is_string()
-                           ? htmlToText(item.at("title").get<std::string>())
-                           : std::string{};
-    const auto snippet = item.contains("content") && item.at("content").is_string()
-                             ? htmlToText(item.at("content").get<std::string>())
-                             : std::string{};
-    if (title.empty() && snippet.empty()) continue;
-
-    // SearXNG combines scores from unlike engines, so only use result order for
-    // relevance. Trust and confirmation still come from the destination domain.
-    const auto rankScore = std::max(0.75, 0.95 - 0.01 * results.size());
-    results.push_back(
-        {std::string(query), std::move(url), title, snippet, rankScore});
-  }
-  return results;
-}
 
 std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
                                            const std::vector<Candidate>& localCandidates,
@@ -423,6 +440,40 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
   }
   deduplicateCandidates(candidates);
   return candidates;
+}
+
+void applyStableBaseConfirmations(const Nomination& nomination,
+                                  std::vector<Candidate>& candidates,
+                                  const MatchingConfig& config) {
+  if (candidates.empty()) return;
+
+  std::vector<std::size_t> matches;
+  std::set<std::string> matchedCandidateIds;
+  for (const auto& [left, right] : candidateSplits(nomination.rawText)) {
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+      const auto& candidate = candidates[index];
+      const bool leftCharacter = strongBaseCandidate(candidate, left, right);
+      const bool rightCharacter = strongBaseCandidate(candidate, right, left);
+      if (!leftCharacter && !rightCharacter) continue;
+      if (matchedCandidateIds.insert(candidate.candidateId).second) {
+        matches.push_back(index);
+      }
+    }
+  }
+  if (matches.size() != 1) return;
+
+  const auto selectedIndex = matches.front();
+  const auto& selected = candidates[selectedIndex];
+  const bool verifiedConflict = std::any_of(
+      candidates.begin(), candidates.end(), [&](const Candidate& candidate) {
+        return candidate.candidateId != selected.candidateId &&
+               isVerifiedGrade(candidate.evidenceGrade);
+      });
+  if (verifiedConflict) return;
+
+  auto& promoted = candidates[selectedIndex];
+  promoted.score = std::max(promoted.score, config.confirmThreshold + 0.05);
+  promoted.reason = "基础库唯一角色-作品强命中确认";
 }
 
 Matcher::Matcher(Database* database, const AppConfig& config)
@@ -612,38 +663,6 @@ std::vector<Candidate> Matcher::freeEvidence(
   };
 
   auto verified = verifiedNow();
-  if (verified.empty() && mayQuery() && !config_.matching.searxngUrl.empty() &&
-      !searxngDisabled_) {
-    ++providersQueried;
-    const auto& [characterHint, workHint] = hints.front();
-    const auto query = displayClean(characterHint + " " + workHint);
-    try {
-      const auto cacheKey = normalizeText(query);
-      auto cached = searxngCache_.find(cacheKey);
-      if (cached == searxngCache_.end()) {
-        auto endpoint = config_.matching.searxngUrl;
-        while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
-        if (!endpoint.ends_with("/search")) endpoint += "/search";
-        endpoint += "?q=" + urlEncode(query) +
-                    "&format=json&language=all&safesearch=0";
-        auto parsed = parseSearxngResponse(
-            query,
-            http_->get(endpoint, {"Accept: application/json"}, 0, timeout,
-                       connectTimeout)
-                .body,
-            config_.matching.webMaxResults);
-        cached = searxngCache_.emplace(cacheKey, std::move(parsed)).first;
-      }
-      for (const auto& result : cached->second) append(result);
-    } catch (const std::exception& error) {
-      failure("SearXNG", config_.matching.searxngUrl, error);
-      std::cerr << "警告：本机 SearXNG 不可用，后续条目跳过该来源："
-                << error.what() << "\n";
-      searxngDisabled_ = true;
-    }
-  }
-
-  verified = verifiedNow();
   if (verified.empty() && mayQuery()) {
     ++providersQueried;
     try {
@@ -917,6 +936,7 @@ Resolution Matcher::choose(const Nomination& nomination, std::vector<Candidate> 
     result.reason = candidates.front().reason;
     return result;
   }
+  applyStableBaseConfirmations(nomination, candidates, config_.matching);
   std::sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right) {
     if (left.score != right.score) return left.score > right.score;
     return left.candidateId < right.candidateId;

@@ -104,17 +104,15 @@ TEST_CASE("web evidence uses authority and independent source consensus") {
     REQUIRE(candidates.empty());
   }
 
-  SECTION("one trusted family plus one open-web family confirms") {
+  SECTION("a dynamically detected official page confirms a base candidate on its own") {
     const auto candidates = evaluateWebEvidence(
         nomination, {local},
-        {result("trusted-a.example", "角色A 是游戏A中的角色"),
-         result("independent.example.net", "角色A is a character in 游戏A")},
-        config);
+        {result("new-official.example.net", "Official website: 角色A is a character in 游戏A")}, config);
     REQUIRE(candidates.size() == 1);
-    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::TrustedConsensus);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::DetectedOfficial);
   }
 
-  SECTION("three open-web families confirm but two do not") {
+  SECTION("unrecognized open-web families never confirm") {
     const std::vector<WebSearchResult> two{
         result("source-a.example", "角色A 是游戏A中的角色"),
         result("source-b.example", "角色A is a character in 游戏A")};
@@ -122,8 +120,7 @@ TEST_CASE("web evidence uses authority and independent source consensus") {
     auto three = two;
     three.push_back(result("source-c.example", "游戏A character 角色A"));
     const auto candidates = evaluateWebEvidence(nomination, {local}, three, config);
-    REQUIRE(candidates.size() == 1);
-    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::OpenConsensus);
+    REQUIRE(candidates.empty());
   }
 
   SECTION("subdomains are one family and blocked sources never confirm") {
@@ -137,6 +134,17 @@ TEST_CASE("web evidence uses authority and independent source consensus") {
                 .empty());
   }
 
+
+  SECTION("marketing pages are audited but never confirm") {
+    std::vector<WebEvidence> audit;
+    const auto candidates = evaluateWebEvidence(
+        nomination, {local},
+        {result("promotion.example", "Official website sponsored discount: 角色A is a character in 游戏A")},
+        config, &audit);
+    REQUIRE(candidates.empty());
+    REQUIRE(audit.size() == 1);
+    REQUIRE_FALSE(audit.front().accepted);
+  }
   SECTION("low relevance and incomplete fields stay unconfirmed") {
     REQUIRE(evaluateWebEvidence(
                 nomination, {local},
@@ -173,6 +181,25 @@ TEST_CASE("web-only candidates require a complete and consistent release triple"
     REQUIRE(candidates.front().source == "web-verified");
     REQUIRE(candidates.front().earliestYear == 2018);
     REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::TrustedConsensus);
+  }
+
+  SECTION("one dynamically detected official page with a complete triple creates a supplement") {
+    const auto candidates = evaluateWebEvidence(
+        nomination, {},
+        {result("new-official.example.net",
+                "Official website: 角色A is a character in 游戏A, released in 2018")}, config);
+    REQUIRE(candidates.size() == 1);
+    REQUIRE(candidates.front().source == "web-verified");
+    REQUIRE(candidates.front().earliestYear == 2018);
+    REQUIRE(candidates.front().evidenceGrade == EvidenceGrade::DetectedOfficial);
+  }
+
+  SECTION("a dynamically detected official page without a release year cannot create a supplement") {
+    REQUIRE(evaluateWebEvidence(
+                nomination, {},
+                {result("new-official.example.net",
+                        "Official website: 角色A is a character in 游戏A")}, config)
+                .empty());
   }
 
   SECTION("conflicting or unrelated years are rejected") {
@@ -212,8 +239,8 @@ TEST_CASE("free search is the default and configuration parses explicit modes") 
   REQUIRE(defaults.webSearchMode == WebSearchMode::Free);
   REQUIRE(defaults.freeMaxQueries == 4);
   REQUIRE(defaults.freeRequestTimeoutSeconds == 12);
-  REQUIRE(defaults.webMaxQueries == 1);
-  REQUIRE(defaults.webMaxResults == 10);
+  REQUIRE(defaults.webMaxQueries == 6);
+  REQUIRE(defaults.webMaxResults == 20);
   REQUIRE(defaults.searxngUrl == "http://127.0.0.1:8080");
 
   const auto path = std::filesystem::temp_directory_path() / "gal-year-search-mode.json";

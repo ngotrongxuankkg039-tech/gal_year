@@ -10,13 +10,12 @@
   "matching": {
     "enable_online_fallback": true,
     "confirm_threshold": 0.90,
-    "minimum_gap": 0.08,
     "tavily_threshold": 0.70,
     "web_search_mode": "free",
     "free_max_queries": 4,
     "free_request_timeout_seconds": 12,
-    "web_max_queries": 1,
-    "web_max_results": 10,
+    "web_max_queries": 6,
+    "web_max_results": 20,
     "searxng_url": "http://127.0.0.1:8080",
     "authoritative_domains": [
       "store.steampowered.com",
@@ -28,10 +27,6 @@
       "bgm.tv",
       "store.steampowered.com",
       "dlsite.com",
-      "wikipedia.org",
-      "wikidata.org",
-      "moegirl.org.cn",
-      "fandom.com",
       "getchu.com",
       "erogamescape.dyndns.org",
       "steamdb.info"

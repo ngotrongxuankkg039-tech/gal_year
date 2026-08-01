@@ -61,7 +61,6 @@ AppConfig loadConfig(const std::filesystem::path& path) {
     if (const auto it = root.find("matching"); it != root.end()) {
       config.matching.enableOnlineFallback = it->value("enable_online_fallback", config.matching.enableOnlineFallback);
       config.matching.confirmThreshold = it->value("confirm_threshold", config.matching.confirmThreshold);
-      config.matching.minimumGap = it->value("minimum_gap", config.matching.minimumGap);
       config.matching.tavilyThreshold = it->value("tavily_threshold", config.matching.tavilyThreshold);
       config.matching.webSearchMode =
           parseWebSearchMode(it->value("web_search_mode",

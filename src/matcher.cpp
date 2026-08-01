@@ -36,13 +36,69 @@ bool listedDomain(const std::string& domain, const std::vector<std::string>& val
   });
 }
 
-enum class DomainTrust { Blocked, OpenWeb, Trusted, Authoritative };
+enum class DomainTrust {
+  Blocked,
+  Untrusted,
+  Trusted,
+  DetectedOfficial,
+  Authoritative,
+};
 
 DomainTrust domainTrust(const std::string& domain, const MatchingConfig& config) {
   if (domain.empty() || listedDomain(domain, config.blockedDomains)) return DomainTrust::Blocked;
   if (listedDomain(domain, config.authoritativeDomains)) return DomainTrust::Authoritative;
   if (listedDomain(domain, config.trustedDomains)) return DomainTrust::Trusted;
-  return DomainTrust::OpenWeb;
+  return DomainTrust::Untrusted;
+}
+
+
+bool hasSourceMarker(std::string_view text, const auto& markers) {
+  const auto normalized = normalizeText(text);
+  return std::any_of(markers.begin(), markers.end(), [&](const std::string& marker) {
+    return normalized.find(marker) != std::string::npos;
+  });
+}
+
+bool looksLikeMarketingPage(std::string_view text) {
+  static const std::array<std::string, 10> markers{
+      "coupon", "promo code", "affiliate", "sponsored", "buy now", "discount",
+      "优惠", "代购", "返利", "广告"};
+  const auto normalized = normalizeText(text);
+  return hasSourceMarker(text, markers) ||
+         normalized.find("\xE4\xBC\x98\xE6\x83\xA0") != std::string::npos ||
+         normalized.find("\xE4\xBB\xA3\xE8\xB4\xAD") != std::string::npos ||
+         normalized.find("\xE8\xBF\x94\xE5\x88\xA9") != std::string::npos ||
+         normalized.find("\xE5\xB9\xBF\xE5\x91\x8A") != std::string::npos;
+}
+
+bool looksLikeOfficialPage(std::string_view text) {
+  static const std::array<std::string, 9> markers{
+      "official", "official website", "official site", "publisher", "developer",
+      "\\u5b98\\u7f51", "\\u5b98\\u65b9\\u7f51\\u7ad9",
+      "\\u516c\\u5f0f\\u30b5\\u30a4\\u30c8", "\\u30aa\\u30d5\\u30a3\\u30b7\\u30e3\\u30eb"};
+  const auto normalized = normalizeText(text);
+  return hasSourceMarker(text, markers) ||
+         normalized.find("\xE5\xAE\x98\xE7\xBD\x91") != std::string::npos ||
+         normalized.find("\xE5\xAE\x98\xE6\x96\xB9\xE7\xBD\x91\xE7\xAB\x99") != std::string::npos ||
+         normalized.find("\xE5\x85\xAC\xE5\xBC\x8F\xE3\x82\xB5\xE3\x82\xA4\xE3\x83\x88") != std::string::npos ||
+         normalized.find("\xE3\x82\xAA\xE3\x83\x95\xE3\x82\xA3\xE3\x82\xB7\xE3\x83\xA3\xE3\x83\xAB") != std::string::npos;
+}
+
+DomainTrust evidenceTrust(const std::string& domain, std::string_view text,
+                         const MatchingConfig& config) {
+  const auto declared = domainTrust(domain, config);
+  if (declared == DomainTrust::Blocked) return declared;
+  if (looksLikeMarketingPage(text)) return DomainTrust::Blocked;
+  if (declared != DomainTrust::Untrusted) return declared;
+  // Official domains vary. A newly discovered official-looking page is eligible
+  // for a single-source confirmation, but remains distinguishable in the audit.
+  if (looksLikeOfficialPage(text)) return DomainTrust::DetectedOfficial;
+  return DomainTrust::Untrusted;
+}
+
+bool canConfirmFrom(DomainTrust trust) {
+  return trust == DomainTrust::Trusted || trust == DomainTrust::DetectedOfficial ||
+         trust == DomainTrust::Authoritative;
 }
 
 std::optional<int> extractReleaseYear(const std::string& text) {
@@ -99,26 +155,58 @@ std::string sourceFamily(const std::string& domain, const MatchingConfig& config
 EvidenceGrade consensusGrade(const std::vector<std::size_t>& indexes,
                              const auto& prepared) {
   std::set<std::string> trusted;
-  std::set<std::string> open;
   bool authoritative = false;
+  bool detectedOfficial = false;
   for (const auto index : indexes) {
     const auto& item = prepared[index];
     authoritative = authoritative || item.trust == DomainTrust::Authoritative;
+    detectedOfficial = detectedOfficial || item.trust == DomainTrust::DetectedOfficial;
     if (item.trust == DomainTrust::Trusted) trusted.insert(item.evidence.sourceFamily);
-    if (item.trust == DomainTrust::OpenWeb) open.insert(item.evidence.sourceFamily);
   }
   if (authoritative) return EvidenceGrade::Authoritative;
-  if (trusted.size() >= 2 || (!trusted.empty() && trusted.size() + open.size() >= 2)) {
+  if (detectedOfficial) return EvidenceGrade::DetectedOfficial;
+  if (trusted.size() >= 2) {
     return EvidenceGrade::TrustedConsensus;
   }
-  if (open.size() >= 3) return EvidenceGrade::OpenConsensus;
   return EvidenceGrade::None;
 }
 
 bool isVerifiedGrade(EvidenceGrade grade) {
-  return grade == EvidenceGrade::Authoritative ||
-         grade == EvidenceGrade::TrustedConsensus ||
-         grade == EvidenceGrade::OpenConsensus;
+  return grade == EvidenceGrade::Authoritative || grade == EvidenceGrade::DetectedOfficial ||
+         grade == EvidenceGrade::TrustedConsensus;
+}
+
+double verifiedScore(EvidenceGrade grade) {
+  switch (grade) {
+    case EvidenceGrade::Authoritative: return 0.96;
+    case EvidenceGrade::DetectedOfficial: return 0.95;
+    case EvidenceGrade::TrustedConsensus: return 0.94;
+    default: return 0.92;
+  }
+}
+
+std::string relationConfirmationReason(EvidenceGrade grade) {
+  switch (grade) {
+    case EvidenceGrade::Authoritative:
+      return "权威网页确认基础库角色—作品关系；年份沿用基础库最早记录";
+    case EvidenceGrade::DetectedOfficial:
+      return "动态识别官网确认基础库角色—作品关系；年份沿用基础库最早记录";
+    case EvidenceGrade::TrustedConsensus:
+      return "独立可信来源形成角色—作品共识；年份沿用基础库最早记录";
+    default: return "网页证据不足，保留待确认";
+  }
+}
+
+std::string tripleConfirmationReason(EvidenceGrade grade) {
+  switch (grade) {
+    case EvidenceGrade::Authoritative:
+      return "权威网页包含完整角色—作品—原始发行年份证据";
+    case EvidenceGrade::DetectedOfficial:
+      return "动态识别官网包含完整角色—作品—原始发行年份证据";
+    case EvidenceGrade::TrustedConsensus:
+      return "独立可信来源给出一致的角色—作品—原始发行年份";
+    default: return "网页证据不足，保留待确认";
+  }
 }
 
 void deduplicateCandidates(std::vector<Candidate>& values) {
@@ -285,18 +373,22 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
     value.evidence.score = item.score;
     value.normalizedText = normalizeText(item.title + " " + item.snippet);
     value.evidence.extractedYear = extractReleaseYear(item.title + " " + item.snippet);
-    value.trust = domainTrust(value.evidence.domain, config);
+    value.trust = evidenceTrust(value.evidence.domain, value.normalizedText, config);
     value.evidence.grade = value.trust == DomainTrust::Authoritative
                                 ? EvidenceGrade::Authoritative
-                                : (value.trust == DomainTrust::Trusted
-                                       ? EvidenceGrade::SingleTrusted
-                                       : EvidenceGrade::None);
+                                : (value.trust == DomainTrust::DetectedOfficial
+                                       ? EvidenceGrade::DetectedOfficial
+                                       : (value.trust == DomainTrust::Trusted
+                                              ? EvidenceGrade::SingleTrusted
+                                              : EvidenceGrade::None));
     if (item.query.starts_with("free-error:")) {
       value.evidence.decisionReason = "免费来源查询失败：" + item.snippet;
     } else if (item.score < config.tavilyThreshold) {
       value.evidence.decisionReason = "搜索相关度低于阈值";
     } else if (value.trust == DomainTrust::Blocked) {
       value.evidence.decisionReason = "屏蔽来源，仅保留审计，不参与确认";
+    } else if (value.trust == DomainTrust::Untrusted) {
+      value.evidence.decisionReason = "unrecognized source; audit only";
     }
     prepared.push_back(std::move(value));
   }
@@ -311,7 +403,7 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
     for (std::size_t index = 0; index < prepared.size(); ++index) {
       auto& item = prepared[index];
       if (item.evidence.score < config.tavilyThreshold ||
-          item.trust == DomainTrust::Blocked ||
+           !canConfirmFrom(item.trust) ||
           !containsExplicitRelation(item.normalizedText, character, work)) {
         continue;
       }
@@ -324,14 +416,8 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
     if (grade == EvidenceGrade::None) continue;
     Candidate verified = local;
     verified.evidenceGrade = grade;
-    verified.score = grade == EvidenceGrade::Authoritative
-                         ? 0.96
-                         : (grade == EvidenceGrade::TrustedConsensus ? 0.94 : 0.92);
-    verified.reason = grade == EvidenceGrade::Authoritative
-                          ? "权威网页确认基础库角色—作品关系；年份沿用基础库最早记录"
-                          : (grade == EvidenceGrade::TrustedConsensus
-                                 ? "独立可信来源形成角色—作品共识；年份沿用基础库最早记录"
-                                 : "三个独立普通网页来源形成角色—作品共识；年份沿用基础库最早记录");
+    verified.score = verifiedScore(grade);
+    verified.reason = relationConfirmationReason(grade);
     for (const auto index : supporting) {
       auto& evidence = prepared[index].evidence;
       evidence.accepted = true;
@@ -352,7 +438,7 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
       for (std::size_t index = 0; index < prepared.size(); ++index) {
         auto& item = prepared[index];
         if (item.evidence.score < config.tavilyThreshold ||
-            item.trust == DomainTrust::Blocked || !item.evidence.extractedYear ||
+             !canConfirmFrom(item.trust) || !item.evidence.extractedYear ||
             !containsExplicitRelation(item.normalizedText, character, work)) {
           continue;
         }
@@ -382,15 +468,9 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
       verified.workExternalId = sha256Text(work).substr(0, 16);
       verified.workTitle = displayClean(workTitle);
       verified.earliestYear = year;
-      verified.score = grade == EvidenceGrade::Authoritative
-                           ? 0.96
-                           : (grade == EvidenceGrade::TrustedConsensus ? 0.94 : 0.92);
+      verified.score = verifiedScore(grade);
       verified.evidenceGrade = grade;
-      verified.reason = grade == EvidenceGrade::Authoritative
-                            ? "权威网页包含完整角色—作品—原始发行年份证据"
-                            : (grade == EvidenceGrade::TrustedConsensus
-                                   ? "独立可信来源给出一致的角色—作品—原始发行年份"
-                                   : "三个独立普通网页来源给出一致的角色—作品—原始发行年份");
+      verified.reason = tripleConfirmationReason(grade);
       for (const auto index : indexes) {
         auto& item = prepared[index].evidence;
         item.accepted = true;
@@ -412,8 +492,8 @@ std::vector<Candidate> evaluateWebEvidence(const Nomination& nomination,
           item.decisionReason = "未找到明确的角色—作品关系或缺少发行年份";
         } else if (prepared[index].trust == DomainTrust::Trusted) {
           item.decisionReason = "可信单源证据，等待第二个独立来源";
-        } else if (prepared[index].trust == DomainTrust::OpenWeb) {
-          item.decisionReason = "普通全网证据不足三个独立来源";
+        } else if (prepared[index].trust == DomainTrust::Untrusted) {
+          item.decisionReason = "未识别来源，仅保留审计，不参与确认";
         } else {
           item.decisionReason = "证据不足，保留待确认";
         }
@@ -929,16 +1009,14 @@ Resolution Matcher::choose(const Nomination& nomination, std::vector<Candidate> 
   }
 
   const auto& best = result.candidates.front();
-  const bool enoughGap = result.candidates.size() == 1 ||
-                         best.score - result.candidates[1].score >= config_.matching.minimumGap;
   const bool webVerified = isVerifiedGrade(best.evidenceGrade);
   const bool verifiedConflict = webVerified && std::any_of(
       result.candidates.begin() + 1, result.candidates.end(), [&](const Candidate& candidate) {
         return candidate.candidateId != best.candidateId &&
                isVerifiedGrade(candidate.evidenceGrade);
       });
-  if (best.score >= config_.matching.confirmThreshold && (enoughGap || webVerified) &&
-      !verifiedConflict && best.earliestYear &&
+  if (best.score >= config_.matching.confirmThreshold && !verifiedConflict &&
+      best.earliestYear &&
       !best.characterName.empty() && !best.workTitle.empty()) {
     result.status = ResolutionStatus::Confirmed;
     result.selected = best;
@@ -948,7 +1026,7 @@ Resolution Matcher::choose(const Nomination& nomination, std::vector<Candidate> 
     result.reason = !best.earliestYear
                         ? "最高分候选缺少可信发行年份"
                         : (verifiedConflict ? "多个候选分别获得可信网页支持，存在证据冲突"
-                                            : "候选分数或领先差距不足，需要人工确认");
+                                            : "候选的角色—作品关系或证据不足，需要人工确认");
   }
   return result;
 }
@@ -972,10 +1050,7 @@ Resolution Matcher::resolve(const Nomination& nomination) {
                               !ranked.front()->workTitle.empty();
     const bool bestAboveThreshold = !ranked.empty() &&
                                     ranked.front()->score >= config_.matching.confirmThreshold;
-    const bool bestHasGap = ranked.size() < 2 ||
-                            ranked.front()->score - ranked[1]->score >=
-                                config_.matching.minimumGap;
-    return ranked.empty() || !bestComplete || !bestAboveThreshold || !bestHasGap;
+    return ranked.empty() || !bestComplete || !bestAboveThreshold;
   };
 
   const bool freeMode = config_.matching.webSearchMode == WebSearchMode::Free ||

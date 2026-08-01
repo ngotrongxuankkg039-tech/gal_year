@@ -24,20 +24,18 @@ struct DatabaseConfig {
 struct MatchingConfig {
   bool enableOnlineFallback{true};
   double confirmThreshold{0.90};
-  double minimumGap{0.08};
   double tavilyThreshold{0.70};
   WebSearchMode webSearchMode{WebSearchMode::Free};
   unsigned freeMaxQueries{4};
   unsigned freeRequestTimeoutSeconds{12};
-  unsigned webMaxResults{10};
-  unsigned webMaxQueries{1};
+  unsigned webMaxResults{20};
+  unsigned webMaxQueries{6};
   std::string searxngUrl{"http://127.0.0.1:8080"};
   std::vector<std::string> authoritativeDomains{
       "store.steampowered.com", "dlsite.com"};
   std::vector<std::string> trustedDomains{
       "vndb.org", "bangumi.tv", "bgm.tv", "store.steampowered.com", "dlsite.com",
-      "wikipedia.org", "wikidata.org", "moegirl.org.cn", "fandom.com", "getchu.com",
-      "erogamescape.dyndns.org", "steamdb.info"};
+      "getchu.com", "erogamescape.dyndns.org", "steamdb.info"};
   std::vector<std::string> blockedDomains{
       "youtube.com", "youtu.be", "bilibili.com", "reddit.com", "tieba.baidu.com",
       "weibo.com", "twitter.com", "x.com", "facebook.com", "tiktok.com", "discord.com"};
